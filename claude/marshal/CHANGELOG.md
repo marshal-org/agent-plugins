@@ -3,6 +3,12 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.9
+
+- Autopilot reads a failed check's log from the attempt that failed. After a workflow run was
+  re-run, it used to read the latest attempt, which may have passed, and counted the failure at an
+  unknown step with that attempt's log.
+
 ## 0.7.8
 
 - Autopilot counts a failed check only once it can read the check's log. GitHub gives no job log

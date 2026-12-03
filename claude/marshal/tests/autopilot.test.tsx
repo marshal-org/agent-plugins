@@ -1060,7 +1060,7 @@ test('US3: a policy edited while Autopilot runs applies on the next cycle', asyn
 
 const CI_RUN = { id: 'run-ci', state: 'running', title: 'CI task', deputy: 'shipper', created_at: '2026-11-16T09:00:00Z' }
 
-type Ci = { rollup: unknown; logs: Record<string, string | { stderr: string }>; down?: boolean }
+type Ci = { rollup: unknown; logs: Record<string, string | { stderr: string }>; down?: boolean; attempts?: Record<string, string> }
 
 function ciWorld(on: On, mode: string, ci: Ci, extraRuns: unknown[] = []) {
   return world(on, {
@@ -1072,8 +1072,13 @@ function ciWorld(on: On, mode: string, ci: Ci, extraRuns: unknown[] = []) {
       const a = argv.join(' ')
       if (ci.down) return { exitCode: 1, stderr: 'HTTP 502: Bad Gateway' }
       if (a.includes('--json headRefOid,statusCheckRollup')) return { stdout: JSON.stringify(ci.rollup) }
+      // The attempt a job belongs to: 'GET /actions/jobs/<id>' → run_attempt.
+      const looked = /^gh api repos\/acme\/app\/actions\/jobs\/(\d+) /.exec(a)?.[1]
+      if (looked) return ci.attempts?.[looked] === undefined ? { exitCode: 1, stderr: 'HTTP 404' } : { stdout: ci.attempts[looked] + '\n' }
+      // A log read with --attempt N is keyed '<job>@<N>'; without it, '<job>'.
       const job = /--job (\d+) --log-failed/.exec(a)?.[1]
-      const log = job ? ci.logs[job] : undefined
+      const attempt = /--attempt (\d+)/.exec(a)?.[1]
+      const log = job ? ci.logs[attempt ? `${job}@${attempt}` : job] : undefined
       if (typeof log === 'string') return { stdout: log }
       if (log) return { exitCode: 1, stderr: log.stderr }
       return undefined
@@ -1298,6 +1303,33 @@ test('US4: a running run silent past the limit is reported once', async ($, on) 
   expect(w.notified.filter(n => n.includes('CI task: running for 3'))).toHaveLength(1)
   await w.clock.advance(10 * 60_000)
   expect(w.notified.filter(n => n.includes('running for'))).toHaveLength(1)
+})
+
+test('3207: a re-run workflow\'s failed job is read at the attempt that failed', async ($, on) => {
+  // Attempt 2 passed: without --attempt gh would give its passing log at an unknown step.
+  const ci: Ci = {
+    rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'FAILURE', job: 101 }]),
+    attempts: { '101': '1' },
+    logs: { '101': failedLog('Wrong attempt', '2026-11-16T10:00:01Z'), '101@1': failedLog('Run tests', '2026-11-16T10:00:01Z') },
+  }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  const reads = w.runs.filter(r => r.argv.includes('--log-failed'))
+  expect(reads.length).toBeGreaterThan(0)
+  for (const r of reads) expect(r.argv.join(' ')).toContain('--attempt 1 --job 101 --log-failed')
+  // The failure is counted at the step of the failed attempt.
+  ci.rollup = checkRollup('sha2', [{ name: 'test', conclusion: 'FAILURE', job: 101 }])
+  await w.clock.advance(80_000)
+  expect(w.journal().some(e => String(e.check).includes('Wrong attempt'))).toBe(false)
+})
+
+test('3207: when the job\'s attempt cannot be read, the log is read as before', async ($, on) => {
+  const ci: Ci = { rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'FAILURE', job: 101 }]), logs: { '101': failedLog('Run tests', '2026-11-16T10:00:01Z') } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  const reads = w.runs.filter(r => r.argv.includes('--log-failed'))
+  expect(reads.length).toBeGreaterThan(0)
+  for (const r of reads) expect(r.argv.join(' ')).not.toContain('--attempt')
 })
 
 test('US4: checks gh cannot read skip the run, with the reason journaled once', async ($, on) => {

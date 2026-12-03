@@ -202,7 +202,12 @@ export async function readRollup($: EngineInterface, repo: string, number: numbe
 // not a GitHub Actions job.
 export async function readFailedLog($: EngineInterface, repo: string, c: FailedCheck): Promise<{ step: string; lines: string[] } | 'in progress' | undefined> {
   if (!c.runId || !c.jobId) return undefined
-  const r = await gh($, ['run', 'view', c.runId, '--repo', repo, '--job', c.jobId, '--log-failed'])
+  // After a re-run, gh reads the run's latest attempt even for the id of a job
+  // of an earlier one: it gives that attempt's log, step unknown. The job knows
+  // which attempt it belongs to. If that cannot be read, read as before.
+  const at = await gh($, ['api', `repos/${repo}/actions/jobs/${c.jobId}`, '--jq', '.run_attempt'])
+  const attempt = at.ok && /^[1-9]\d{0,5}$/.test(at.out.trim()) ? ['--attempt', at.out.trim()] : []
+  const r = await gh($, ['run', 'view', c.runId, '--repo', repo, ...attempt, '--job', c.jobId, '--log-failed'])
   if (!r.ok) return /still in progress/i.test(r.err) ? 'in progress' : undefined
   // gh read the job and no step failed (a timeout, a lost runner): there is
   // no log to wait for.
