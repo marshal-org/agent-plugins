@@ -3,6 +3,19 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.8
+
+- Autopilot counts a failed check only once it can read the check's log. GitHub gives no job log
+  while the rest of the workflow run is still going, and Autopilot used to send the run an empty
+  log at an "unknown step"; it now reads the log again on the next poll, for up to 30 minutes.
+- A failure whose log stays unreadable goes to you, not to the run as an empty message.
+- A job that only reports which other jobs failed (one that prints its `needs` results, such as a
+  "Report which jobs failed" step) is left out when another job of its workflow run failed too,
+  so the run is not told the same failure twice and it does not count toward handing you the
+  failure.
+- A failing check that is not a GitHub Actions job (an external status) counts on every push,
+  not only the first time.
+
 ## 0.7.7
 
 - A question Autopilot hands to you says why in its decision's own words (for example, that a

@@ -5,8 +5,13 @@ import type { EngineInterface } from 'claude-code'
 // across new pushes to the same PR and resets when that check passes. The
 // second failure of one identity sends the run the failing step's log tail
 // once (redacted, at most 200 lines and 16 KB); the third notifies the
-// person. A running run silent past the person's limit notifies too. In
-// Shadow it only notifies. Logs are read with the person's own gh; no token
+// person. A failure is counted once its log is read: gh gives no log
+// while the workflow run is still going, so the job is read again on the
+// next poll, for at most IN_PROGRESS_WAIT_MS. A job that only reports other
+// jobs' results (a `needs` summary) is not counted when another job of its
+// workflow run failed too. A running run silent past the person's limit
+// notifies too. In Shadow it only notifies. Logs are read with the person's
+// own gh; no token
 // reaches Marshal or the run.
 
 export const TAIL_LINES = 200
@@ -14,6 +19,12 @@ export const TAIL_BYTES = 16 * 1024
 export const PRS_PER_CYCLE = 5
 // A PR's checks are read again at most this often.
 export const PR_REREAD_MS = 60_000
+// A job log gh will not give for another reason is tried this many times
+// before the failure counts with an unknown step.
+export const LOG_READ_TRIES = 5
+// How long a failed job waits for its workflow run to end (a job waiting on
+// an approval can hold the run for hours) before it counts without a log.
+export const IN_PROGRESS_WAIT_MS = 30 * 60_000
 
 export type FailedCheck = { name: string; runId: string; jobId: string; url: string }
 
@@ -103,6 +114,34 @@ export function failureHash(text: string): string {
 
 export type Identity = { count: number; jobs: Set<string>; hash: string; messaged: boolean; notified: boolean; step: string }
 
+// A job that dumps its `needs` (`toJSON(needs)`) and fails because one of
+// them did. GitHub prints each needed job as its own block:
+//   "build": {
+//     "result": "failure",
+//     "outputs": {}
+// so a summary has a "result" line between a `"<job>": {` line and an
+// `"outputs": {` line. A log that prints some JSON with a "result" field
+// elsewhere is not taken for one.
+const STAMP = /^\uFEFF?\d{4}-\d{2}-\d{2}T[\d:.]+Z\s/
+const ANSI = /\x1b\[[0-9;]*m/g
+const NEEDS_JOB = /^"[^"]+":\s*\{$/
+const NEEDS_RESULT = /^"result":\s*"(failure|cancelled)",?$/
+const NEEDS_OUTPUTS = /^"outputs":\s*\{/
+
+export function isNeedsSummary(lines: readonly string[]): boolean {
+  const t = lines.map(l => l.replace(STAMP, '').replace(ANSI, '').trim())
+  for (let i = 1; i + 1 < t.length; i++) {
+    if (NEEDS_RESULT.test(t[i]!) && NEEDS_JOB.test(t[i - 1]!) && NEEDS_OUTPUTS.test(t[i + 1]!)) return true
+  }
+  return false
+}
+
+// The key of one failing job. A check that is not a GitHub Actions job has
+// no run or job id: its name on this head stands in.
+export function jobKey(f: FailedCheck, head: string): string {
+  return f.runId && f.jobId ? `${f.runId}/${f.jobId}` : `${f.name}@${head}`
+}
+
 export type PrWatch = {
   key: string
   server: string
@@ -113,6 +152,15 @@ export type PrWatch = {
   head: string
   ids: Map<string, Identity>
   skipped: string
+  // Jobs whose log gh would not give yet: tries so far, and when the
+  // workflow run was first seen still going.
+  unread: Map<string, { tries: number; since: number }>
+  // Jobs looked at and left out (a `needs` summary).
+  ignored: Set<string>
+}
+
+export function newPrWatch(p: Pick<PrWatch, 'key' | 'server' | 'runId' | 'repo' | 'number'>): PrWatch {
+  return { ...p, readAt: 0, head: '', ids: new Map(), skipped: '', unread: new Map(), ignored: new Set() }
 }
 
 export const watch = {
@@ -149,10 +197,16 @@ export async function readRollup($: EngineInterface, repo: string, number: numbe
   }
 }
 
-export async function readFailedLog($: EngineInterface, repo: string, c: FailedCheck): Promise<{ step: string; lines: string[] } | undefined> {
+// 'in progress': the workflow run is still going, and gh gives no job log
+// until it ends. undefined: gh failed for another reason, or the check is
+// not a GitHub Actions job.
+export async function readFailedLog($: EngineInterface, repo: string, c: FailedCheck): Promise<{ step: string; lines: string[] } | 'in progress' | undefined> {
   if (!c.runId || !c.jobId) return undefined
   const r = await gh($, ['run', 'view', c.runId, '--repo', repo, '--job', c.jobId, '--log-failed'])
-  return r.ok ? parseFailedLog(r.out) : undefined
+  if (!r.ok) return /still in progress/i.test(r.err) ? 'in progress' : undefined
+  // gh read the job and no step failed (a timeout, a lost runner): there is
+  // no log to wait for.
+  return parseFailedLog(r.out)
 }
 
 export function nudgeText(check: string, step: string, pr: string, count: number, changed: boolean, tail: string): string {

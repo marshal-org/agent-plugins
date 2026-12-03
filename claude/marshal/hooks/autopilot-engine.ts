@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { AutopilotEntry, AutopilotOutcome, AutopilotView, Fleet, FleetAsk, FleetCell, FleetPr, FleetRun } from '../types'
 import { decide, type AskInput, type Verdict } from './autopilot-decide'
-import { PR_REREAD_MS, PRS_PER_CYCLE, failureHash, nudgeText, readFailedLog, readRollup, redact, tailOf, watch, type PrWatch } from './autopilot-checks'
+import { IN_PROGRESS_WAIT_MS, LOG_READ_TRIES, PR_REREAD_MS, PRS_PER_CYCLE, failureHash, isNeedsSummary, jobKey, newPrWatch, nudgeText, readFailedLog, readRollup, redact, tailOf, watch, type PrWatch } from './autopilot-checks'
 import { mergeBar, prFiles } from './autopilot-github'
 import { dataDir, readText, writePrivate } from './autopilot-files'
 import { journal, loadJournal, record, recentEntries, seen, type JournalEntry } from './autopilot-journal'
@@ -670,16 +670,40 @@ async function watchPr($: EngineInterface, c: Cycle, w: PrWatch, label: string, 
     w.head = r.head
   }
   for (const name of r.passed) for (const k of [...w.ids.keys()]) if (k.startsWith(`${name} / `)) w.ids.delete(k)
+  // Jobs of an older push are gone from the rollup: forget them.
+  const failing = new Set(r.failed.map(f => jobKey(f, r.head)))
+  for (const j of [...w.unread.keys()]) if (!failing.has(j)) w.unread.delete(j)
+  for (const j of [...w.ignored]) if (!failing.has(j)) w.ignored.delete(j)
   for (const f of r.failed) {
-    if ([...w.ids.values()].some(i => i.jobs.has(`${f.runId}/${f.jobId}`))) continue
-    const log = await readFailedLog($, w.repo, f)
+    const job = jobKey(f, r.head)
+    if (w.ignored.has(job) || [...w.ids.values()].some(i => i.jobs.has(job))) continue
+    const read = await readFailedLog($, w.repo, f)
+    // No log yet: read it again on the next poll instead of counting a
+    // failure with nothing to say about it, up to a limit.
+    if (read === 'in progress' || (read === undefined && f.runId && f.jobId)) {
+      const u = w.unread.get(job) ?? { tries: 0, since: c.now }
+      if (read === undefined) u.tries++
+      w.unread.set(job, u)
+      if (u.tries < LOG_READ_TRIES && c.now - u.since < IN_PROGRESS_WAIT_MS) continue
+    }
+    w.unread.delete(job)
+    const log = read === 'in progress' ? undefined : read
+    // A summary of other jobs (it dumps their `needs` results) says nothing
+    // their own checks do not. Another failing job of its workflow run must
+    // be one that is not a summary itself, so two summaries never excuse
+    // each other.
+    if (log && isNeedsSummary(log.lines) && r.failed.some(o => o !== f && o.runId === f.runId && !w.ignored.has(jobKey(o, r.head)))) {
+      w.ignored.add(job)
+      await record($, checkEntry(c, w, label, 'notified', `${f.name} / ${log.step}`, 'skipped: it only reports other jobs that failed'))
+      continue
+    }
     const step = log?.step ?? 'unknown step'
     const key = `${f.name} / ${step}`
     const id = w.ids.get(key) ?? { count: 0, jobs: new Set<string>(), hash: '', messaged: false, notified: false, step }
     const tail = tailOf(log?.lines ?? [])
     const hash = failureHash(tail)
     const changed = id.hash !== '' && id.hash !== hash
-    id.jobs.add(`${f.runId}/${f.jobId}`)
+    id.jobs.add(job)
     id.count++
     id.hash = hash
     w.ids.set(key, id)
@@ -693,6 +717,11 @@ async function watchPr($: EngineInterface, c: Cycle, w: PrWatch, label: string, 
       if (c.policy.mode === 'shadow' || !apc.hasMessage) {
         await record($, checkEntry(c, w, label, 'notified', key, c.policy.mode === 'shadow' ? 'failed twice (Shadow only notifies)' : 'failed twice; this server cannot message runs'))
         checkNotice(c, label, `the check "${f.name}" failed twice at "${step}" on ${pr}`)
+        continue
+      }
+      if (!tail.trim()) {
+        await record($, checkEntry(c, w, label, 'notified', key, 'failed twice; its log could not be read'))
+        checkNotice(c, label, `the check "${f.name}" failed twice on ${pr}, and its log could not be read`)
         continue
       }
       const { text, redacted } = redact(tail)
@@ -726,7 +755,7 @@ async function watchRuns($: EngineInterface, c: Cycle, cell: FleetCell, apc: ApC
   for (const r of running) {
     for (const p of (r.prs ?? []).filter(x => x.state === 'open' && x.repo && (!c.policy.watchRepos.length || c.policy.watchRepos.includes(x.repo)))) {
       const key = `${cell.server} ${p.repo}#${p.number}`
-      const w = watch.prs.get(key) ?? { key, server: cell.server, runId: r.id, repo: p.repo, number: p.number, readAt: 0, head: '', ids: new Map(), skipped: '' }
+      const w = watch.prs.get(key) ?? newPrWatch({ key, server: cell.server, runId: r.id, repo: p.repo, number: p.number })
       w.runId = r.id
       watch.prs.set(key, w)
       prs.push({ w, label: r.title || r.id.slice(0, 8) })
@@ -754,7 +783,7 @@ async function watchRuns($: EngineInterface, c: Cycle, cell: FleetCell, apc: ApC
     }
     s.reported = true
     const label = r.title || r.id.slice(0, 8)
-    const w: PrWatch = { key: '', server: cell.server, runId: r.id, repo: '', number: 0, readAt: 0, head: '', ids: new Map(), skipped: '' }
+    const w = newPrWatch({ key: '', server: cell.server, runId: r.id, repo: '', number: 0 })
     await record($, { ...checkEntry(c, w, label, 'notified', '', `silent for ${Math.round((c.now - s.since) / 60_000)} minutes`), pr: '' })
     checkNotice(c, label, apc.hasUsage ? `no model turn for ${Math.round((c.now - s.since) / 60_000)} minutes` : `running for ${Math.round((c.now - s.since) / 60_000)} minutes with no new push, question or state`)
   }
@@ -821,7 +850,7 @@ function lastCare(runId: string, check: string): number {
 }
 
 function careEntry(c: Cycle, server: string, r: FleetRun, outcome: AutopilotOutcome, check: string, reason: string): JournalEntry {
-  const w: PrWatch = { key: '', server, runId: r.id, repo: '', number: 0, readAt: 0, head: '', ids: new Map(), skipped: '' }
+  const w = newPrWatch({ key: '', server, runId: r.id, repo: '', number: 0 })
   return { ...checkEntry(c, w, r.title || r.id.slice(0, 8), outcome, check, reason), pr: '' }
 }
 

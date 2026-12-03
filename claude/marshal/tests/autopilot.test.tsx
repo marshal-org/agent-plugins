@@ -1060,7 +1060,7 @@ test('US3: a policy edited while Autopilot runs applies on the next cycle', asyn
 
 const CI_RUN = { id: 'run-ci', state: 'running', title: 'CI task', deputy: 'shipper', created_at: '2026-11-16T09:00:00Z' }
 
-type Ci = { rollup: unknown; logs: Record<string, string>; down?: boolean }
+type Ci = { rollup: unknown; logs: Record<string, string | { stderr: string }>; down?: boolean }
 
 function ciWorld(on: On, mode: string, ci: Ci, extraRuns: unknown[] = []) {
   return world(on, {
@@ -1073,7 +1073,9 @@ function ciWorld(on: On, mode: string, ci: Ci, extraRuns: unknown[] = []) {
       if (ci.down) return { exitCode: 1, stderr: 'HTTP 502: Bad Gateway' }
       if (a.includes('--json headRefOid,statusCheckRollup')) return { stdout: JSON.stringify(ci.rollup) }
       const job = /--job (\d+) --log-failed/.exec(a)?.[1]
-      if (job && ci.logs[job] !== undefined) return { stdout: ci.logs[job] }
+      const log = job ? ci.logs[job] : undefined
+      if (typeof log === 'string') return { stdout: log }
+      if (log) return { exitCode: 1, stderr: log.stderr }
       return undefined
     },
   })
@@ -1107,6 +1109,141 @@ test('US4: the same check failing twice at the same step, across a push, sends t
   await w.clock.advance(120_000)
   expect(messages(w)).toHaveLength(1)
   neverActs(w)
+})
+
+const IN_PROGRESS = { stderr: 'run 1010 is still in progress; logs will be available when it is complete' }
+
+test('US4: a log gh gives only after the workflow run ends is read then, and counts with its real step', async ($, on) => {
+  const ci: Ci = { rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'FAILURE', job: 101 }]), logs: { '101': IN_PROGRESS } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  // Still in progress for a long while: nothing counted, read again each poll.
+  for (let i = 0; i < 8; i++) await w.clock.advance(80_000)
+  expect(w.journal().some(e => String(e.check ?? '').includes('unknown step'))).toBe(false)
+  ci.logs['101'] = failedLog('Run tests', 'a')
+  await w.clock.advance(80_000)
+  ci.rollup = checkRollup('sha2', [{ name: 'test', conclusion: 'FAILURE', job: 102 }])
+  ci.logs['102'] = IN_PROGRESS
+  await w.clock.advance(80_000)
+  expect(messages(w)).toHaveLength(0)
+  ci.logs['102'] = failedLog('Run tests', 'b')
+  await w.clock.advance(80_000)
+  const sent = messages(w)
+  expect(sent).toHaveLength(1)
+  expect(String(sent[0]!.args.text)).toContain('at the step "Run tests"')
+  expect(String(sent[0]!.args.text)).toContain('expected 200, got 500')
+})
+
+test('US4: a failure whose log never reads goes to the person, never as an empty message to the run', async ($, on) => {
+  const ci: Ci = { rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'FAILURE', job: 101 }]), logs: { '101': { stderr: 'HTTP 410: logs expired' } } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  for (let i = 0; i < 6; i++) await w.clock.advance(80_000)
+  ci.rollup = checkRollup('sha2', [{ name: 'test', conclusion: 'FAILURE', job: 102 }])
+  ci.logs['102'] = { stderr: 'HTTP 410: logs expired' }
+  for (let i = 0; i < 6; i++) await w.clock.advance(80_000)
+  expect(messages(w)).toHaveLength(0)
+  expect(w.notified.filter(n => n.includes('the check "test" failed twice') && n.includes('its log could not be read'))).toHaveLength(1)
+})
+
+test('US4: a job that only reports other jobs failing is left out', async ($, on) => {
+  const rollup = (sha: string, run: number, test: number, ci: number) => ({
+    headRefOid: sha,
+    statusCheckRollup: [
+      { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${test}` },
+      { __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${ci}` },
+    ],
+  })
+  const summary = (stamp: string, job: string) =>
+    [`CI\tReport which jobs failed\t${stamp} ::error::A required CI job did not pass`, `CI\tReport which jobs failed\t${stamp} {`, `CI\tReport which jobs failed\t${stamp}   "${job}": {`, `CI\tReport which jobs failed\t${stamp}     "result": "failure",`, `CI\tReport which jobs failed\t${stamp}     "outputs": {}`].join('\n')
+  const ci: Ci = { rollup: rollup('sha1', 1, 101, 109), logs: { '101': failedLog('Run tests', 'a'), '109': summary('2026-12-03T11:46:41.5083995Z', 'test') } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  ci.rollup = rollup('sha2', 2, 102, 119)
+  ci.logs['102'] = failedLog('Run tests', 'b')
+  ci.logs['119'] = summary('2026-12-03T12:46:41.5083995Z', 'lint')
+  await w.clock.advance(80_000)
+  const sent = messages(w)
+  expect(sent).toHaveLength(1)
+  expect(String(sent[0]!.args.text)).toContain('the check "test" failed again')
+  expect(w.journal().filter(e => e.reason === 'skipped: it only reports other jobs that failed')).toHaveLength(2)
+  // Each summary job is looked at once.
+  await w.clock.advance(120_000)
+  expect(w.runs.filter(r => r.argv.includes('119')).length).toBe(1)
+})
+
+test('US4: a test job that prints a JSON "result" is still a failure of its own', async ($, on) => {
+  const rollup = (sha: string, run: number, a: number, b: number) => ({
+    headRefOid: sha,
+    statusCheckRollup: [
+      { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${a}` },
+      { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${b}` },
+    ],
+  })
+  const apiLog = (stamp: string) => [`test\tRun tests\t${stamp} got {"result": "failure", "code": 500}`, `test\tRun tests\t${stamp} FAIL TestCreate`].join('\n')
+  const ci: Ci = { rollup: rollup('sha1', 1, 101, 102), logs: { '101': failedLog('Lint', 'a'), '102': apiLog('a') } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  ci.rollup = rollup('sha2', 2, 111, 112)
+  ci.logs['111'] = failedLog('Lint', 'b')
+  ci.logs['112'] = apiLog('b')
+  await w.clock.advance(80_000)
+  expect(messages(w).map(m => String(m.args.text).split('"')[1]).sort()).toEqual(['lint', 'test'])
+  expect(w.journal().some(e => String(e.reason).includes('only reports other jobs'))).toBe(false)
+})
+
+test('US4: a failed job waits at most 30 minutes for its workflow run to end, then counts without a log', async ($, on) => {
+  const ci: Ci = { rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'FAILURE', job: 101 }]), logs: { '101': IN_PROGRESS } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  for (let i = 0; i < 24; i++) await w.clock.advance(80_000)
+  ci.rollup = checkRollup('sha2', [{ name: 'test', conclusion: 'FAILURE', job: 102 }])
+  ci.logs['102'] = IN_PROGRESS
+  for (let i = 0; i < 24; i++) await w.clock.advance(80_000)
+  expect(messages(w)).toHaveLength(0)
+  expect(w.notified.filter(n => n.includes('the check "test" failed twice') && n.includes('its log could not be read'))).toHaveLength(1)
+})
+
+test('US4: a job gh reads with no failed step counts at once', async ($, on) => {
+  const ci: Ci = { rollup: checkRollup('sha1', [{ name: 'test', conclusion: 'TIMED_OUT', job: 101 }]), logs: { '101': '' } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  ci.rollup = checkRollup('sha2', [{ name: 'test', conclusion: 'TIMED_OUT', job: 102 }])
+  ci.logs['102'] = ''
+  await w.clock.advance(80_000)
+  expect(w.notified.filter(n => n.includes('the check "test" failed twice'))).toHaveLength(1)
+})
+
+test('US4: two summary jobs do not excuse each other', async ($, on) => {
+  const rollup = (sha: string, run: number, a: number, b: number) => ({
+    headRefOid: sha,
+    statusCheckRollup: [
+      { __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${a}` },
+      { __typename: 'CheckRun', name: 'Report', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/acme/app/actions/runs/${run}/job/${b}` },
+    ],
+  })
+  const summary = (name: string, stamp: string) => [`${name}\tReport\t${stamp} {`, `${name}\tReport\t${stamp}   "test": {`, `${name}\tReport\t${stamp}     "result": "cancelled",`, `${name}\tReport\t${stamp}     "outputs": {}`].join('\n')
+  const ci: Ci = { rollup: rollup('sha1', 1, 101, 102), logs: { '101': summary('CI', '2026-12-03T11:46:41Z'), '102': summary('Report', '2026-12-03T11:46:41Z') } }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  ci.rollup = rollup('sha2', 2, 111, 112)
+  ci.logs['111'] = summary('CI', '2026-12-03T12:46:41Z')
+  ci.logs['112'] = summary('Report', '2026-12-03T12:46:41Z')
+  await w.clock.advance(80_000)
+  expect(messages(w)).toHaveLength(1)
+})
+
+test('US4: a check that is not an Actions job counts on every push', async ($, on) => {
+  const rollup = (sha: string) => ({ headRefOid: sha, statusCheckRollup: [{ __typename: 'CheckRun', name: 'codecov/patch', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://codecov.io/gh/acme/app/pull/12' }] })
+  const ci: Ci = { rollup: rollup('sha1'), logs: {} }
+  const w = ciWorld(on, 'routine', ci)
+  await start($, w)
+  for (const sha of ['sha2', 'sha3']) {
+    ci.rollup = rollup(sha)
+    await w.clock.advance(80_000)
+  }
+  expect(w.notified.filter(n => n.includes('the check "codecov/patch" failed twice'))).toHaveLength(1)
+  expect(w.notified.filter(n => n.includes('the check "codecov/patch" failed 3 times'))).toHaveLength(1)
 })
 
 test('US4: a pass resets the count', async ($, on) => {
