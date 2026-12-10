@@ -3,6 +3,11 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.10
+
+- improve-deputy changes single manifest overrides with `patch_set` and `patch_remove`, which leave
+  every other override as it is. `patch` replaces them all.
+
 ## 0.7.9
 
 - Autopilot reads a failed check's log from the attempt that failed. After a workflow run was

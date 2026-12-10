@@ -107,6 +107,8 @@ End with the platform issues, if any, and which runs you sampled.
   person confirms it. Runs already going keep their version. Say which version is new.
 - Deputy settings: `deputies_update`. Manifests: `manifests_update`. Neither asks the person to
   confirm, so show the exact change and get a yes in the conversation before you call them.
+  To change single manifest overrides, use `patch_set` / `patch_remove`, which leave every other
+  override as it is; `patch` replaces them all.
 - After the change, check the next run or two of that mission against the findings, and say
   whether they improved.
 
