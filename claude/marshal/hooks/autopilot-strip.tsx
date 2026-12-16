@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { AutopilotEntry, AutopilotUi, AutopilotView } from '../types'
 import { EMPTY_FLEET, type Kit } from './atoms'
-import { EMPTY_AUTOPILOT } from './autopilot-engine'
+import { EMPTY_AUTOPILOT, claimLead } from './autopilot-engine'
 import { loadPolicy, savePolicy, type Policy } from './autopilot-policy'
 import { age, cut, runUrl } from './fleet-model'
 
@@ -41,6 +41,8 @@ export async function togglePause($: EngineInterface): Promise<void> {
   if ('error' in loaded) return
   const paused = !loaded.policy.paused
   if (!(await saved($, { ...loaded.policy, paused }))) return
+  // Resumed from this session: it runs here.
+  if (!paused) await claimLead($)
   const state: AutopilotView['state'] = loaded.policy.enabled ? (paused ? 'paused' : 'on') : 'off'
   await update($, autopilotAtom, v => ({ ...v, state }))
   $.ui.toast(paused ? 'Autopilot paused: it answers nothing until you resume (p).' : 'Autopilot resumed.')
@@ -52,9 +54,22 @@ export async function toggleStop($: EngineInterface): Promise<void> {
   if ('error' in loaded) return
   const enabled = !loaded.policy.enabled
   if (!(await saved($, { ...loaded.policy, enabled, paused: false }))) return
+  // Turned on from this session: it runs here.
+  if (enabled) await claimLead($)
   const state: AutopilotView['state'] = enabled ? 'on' : 'off'
   await update($, autopilotAtom, v => ({ ...v, state, reason: enabled ? '' : 'stopped. Press s or ask Claude to turn Marshal Autopilot on.' }))
   $.ui.toast(enabled ? 'Autopilot is on.' : 'Autopilot is off. Press s to turn it on again.')
+}
+
+// h: run Autopilot in this session instead of the one that leads. The other
+// session stands by on its next poll.
+export async function runHere($: EngineInterface): Promise<void> {
+  if (!(await claimLead($))) {
+    $.ui.toast('Autopilot could not move to this session: its lock file could not be written.', { timeoutMs: 8000 })
+    return
+  }
+  await update($, autopilotAtom, v => ({ ...v, standby: false, reason: '' }))
+  $.ui.toast('Autopilot runs in this session now. The other session stands by.')
 }
 
 export async function selectEntry($: EngineInterface, askId: string): Promise<void> {
@@ -215,6 +230,7 @@ export async function renderStrip($: EngineInterface, kit: Kit, now: number) {
         </Box>
         {hasPolicy && (
           <Box flexDirection="row" gap={1} flexShrink={0}>
+            {v.standby === true && <Button key="ap:here" label="Run here" hotkey="h" plain onPress={() => runHere($)} />}
             {v.state !== 'off' && <Button key="ap:pause" label={v.state === 'paused' ? 'Resume' : 'Pause'} hotkey="p" plain onPress={() => togglePause($)} />}
             <Button key="ap:stop" label={v.state === 'off' ? 'Turn on' : 'Stop'} hotkey="s" plain onPress={() => toggleStop($)} />
           </Box>

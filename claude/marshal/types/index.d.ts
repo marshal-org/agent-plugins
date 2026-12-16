@@ -162,6 +162,8 @@ export type AutopilotView = {
   waiting: AutopilotEntry[]
   // When the policy file last changed (ms since the epoch); 0 when unknown.
   policyChangedAt: number
+  // Another session on this machine runs Autopilot; this one stands by.
+  standby?: boolean
 }
 
 // Which strip entry is selected, and whether its explanation is open.

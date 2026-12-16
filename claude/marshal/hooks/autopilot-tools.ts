@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
+import { claimLead, leaderNow } from './autopilot-engine'
 import { dataDir } from './autopilot-files'
 import { journal, loadJournal, recentEntries, type JournalEntry } from './autopilot-journal'
 import {
@@ -86,8 +87,9 @@ export const TOOL_SPECS = [
   },
   {
     name: 'autopilot_control',
-    description: 'Marshal Autopilot: pause, resume, stop (off until started), start, or set the mode (shadow, routine, cruise).',
-    inputSchema: { ...obj, properties: { action: { type: 'string', enum: ['pause', 'resume', 'stop', 'start', 'mode'] }, mode: { type: 'string', enum: [...MODES] } }, required: ['action'] },
+    description:
+      'Marshal Autopilot: pause, resume, stop (off until started), start, set the mode (shadow, routine, cruise), or run_here (move Autopilot to this Claude Code session from the one that runs it). start and resume also move it here.',
+    inputSchema: { ...obj, properties: { action: { type: 'string', enum: ['pause', 'resume', 'stop', 'start', 'mode', 'run_here'] }, mode: { type: 'string', enum: [...MODES] } }, required: ['action'] },
   },
   {
     name: 'autopilot_train',
@@ -178,6 +180,8 @@ export async function runTool($: EngineInterface, name: string, args: Args, env:
         modes: MODES.map(m => modeWords(m)),
         never_auto: NEVER_AUTO_WORDS,
         server_connected: env.server,
+        // Which Claude Code session on this machine answers: one at a time.
+        runs_in: (await leaderNow($)).words,
         train: overlay ? { name: overlay.train, rules: overlay.rules.map(r => ruleWords(r, cur.policy?.components ?? [])), decisions: overlay.decisions.length + (await readDecisions($, overlay.train)).length } : null,
         latest: recentEntries(10).map(explainEntry),
         checks: journal.checks.slice(-10).map(explainEntry),
@@ -264,15 +268,22 @@ export async function runTool($: EngineInterface, name: string, args: Args, env:
       if (!cur.policy) return { done: false, error: cur.error ?? 'No policy yet: run setup first.' }
       const action = String(args.action ?? '')
       const p = cur.policy
+      if (action === 'run_here') {
+        const moved = await claimLead($)
+        if (!moved) return { done: false, error: 'Autopilot could not move to this session: its lock file could not be written.' }
+        return { done: true, state: !p.enabled ? 'off' : p.paused ? 'paused' : 'on', mode: p.mode, mode_words: modeWords(p.mode), runs_in: 'this session' }
+      }
       let next: Policy
       if (action === 'pause') next = { ...p, paused: true }
       else if (action === 'resume') next = { ...p, paused: false }
       else if (action === 'stop') next = { ...p, enabled: false, paused: false }
       else if (action === 'start') next = { ...p, enabled: true, paused: false }
       else if (action === 'mode' && typeof args.mode === 'string' && (MODES as readonly string[]).includes(args.mode)) next = { ...p, mode: args.mode as Mode }
-      else return { done: false, error: 'action must be pause, resume, stop, start, or mode with a mode' }
+      else return { done: false, error: 'action must be pause, resume, stop, start, run_here, or mode with a mode' }
       await savePolicy($, next)
-      return { done: true, state: !next.enabled ? 'off' : next.paused ? 'paused' : 'on', mode: next.mode, mode_words: modeWords(next.mode) }
+      // Started or resumed from this session: it runs here.
+      if (action === 'start' || action === 'resume') await claimLead($)
+      return { done: true, state: !next.enabled ? 'off' : next.paused ? 'paused' : 'on', mode: next.mode, mode_words: modeWords(next.mode), runs_in: (await leaderNow($)).words }
     }
     case 'autopilot_train': {
       if (!cur.policy) return { saved: false, error: cur.error ?? 'No policy yet: run setup first.' }

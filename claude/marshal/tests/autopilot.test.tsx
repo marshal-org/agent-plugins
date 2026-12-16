@@ -71,6 +71,8 @@ export type WorldOpts = {
   sh?: (op: string) => 'fail' | 'nostart' | undefined
   // CLAUDE_PID as this Claude Code process sees it (the leader lock).
   pid?: string
+  // The plugin sh's parent process id: the Claude Code process.
+  ppid?: string
   // This plugin's .claude-plugin/plugin.json (its version).
   pluginJson?: string
 }
@@ -146,7 +148,7 @@ export function world(on: On, opts: WorldOpts = {}) {
     const stdin = e.init?.stdin
     runs.push({ argv, stdin })
     if (argv[0] === 'sh' && (argv[2] ?? '').includes('CLAUDE_PID')) {
-      return { value: { exitCode: 0, stdout: opts.pid ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      return { value: { exitCode: 0, stdout: `${opts.pid ?? ''} ${opts.ppid ?? ''}`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (argv[0] === 'sh') {
       const script = argv[2] ?? ''
@@ -1942,4 +1944,100 @@ test('a newer plugin takes Autopilot over from a session still on an older one',
     await w.clock.advance(25_000)
     expect(JSON.parse(w.files.get(lock)!.text).id).toBe('newer')
   }
+})
+
+test('run_here moves Autopilot to this session at once, from a session that still renews its lock', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const other = { id: 'other-load', at: NOW, pid: '777', name: 'release-train', cwd: `${HOME}/repos/atlas`, version: '' }
+  const w = world(on, {
+    asks: [PROCEED],
+    pid: '4242',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }), [lock]: JSON.stringify(other) },
+    model: byKind([PROCEED]),
+  })
+  await start($, w)
+  expect(w.answers()).toHaveLength(0)
+  expect((await tool($, 'autopilot_status')).runs_in).toBe('"release-train" (~/repos/atlas)')
+
+  const r = await tool($, 'autopilot_control', { action: 'run_here' })
+  expect(r).toMatchObject({ done: true, state: 'on', runs_in: 'this session' })
+  expect(JSON.parse(w.files.get(lock)!.text)).toMatchObject({ pid: '4242' })
+  expect((await tool($, 'autopilot_status')).runs_in).toBe('this session')
+  // The next poll answers here, well before the other lock would go stale.
+  await w.clock.advance(25_000)
+  expect(w.answers().map(c => c.args.ask_id)).toEqual(['proceed'])
+})
+
+test('start and resume move Autopilot to the session they are called from', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const w = world(on, {
+    pid: '4242',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }), [lock]: JSON.stringify({ id: 'other-load', at: NOW, pid: '777' }) },
+  })
+  await start($, w)
+  await tool($, 'autopilot_control', { action: 'pause' })
+  expect(JSON.parse(w.files.get(lock)!.text).pid).toBe('777')
+  await tool($, 'autopilot_control', { action: 'resume' })
+  expect(JSON.parse(w.files.get(lock)!.text).pid).toBe('4242')
+
+  w.files.set(lock, { text: JSON.stringify({ id: 'other-load', at: w.clock.now(), pid: '777' }), mtime: NOW, mode: '0600' })
+  await tool($, 'autopilot_control', { action: 'stop' })
+  expect(JSON.parse(w.files.get(lock)!.text).pid).toBe('777')
+  await tool($, 'autopilot_control', { action: 'start' })
+  expect(JSON.parse(w.files.get(lock)!.text).pid).toBe('4242')
+})
+
+test('standing by, the strip offers Run here (h), which moves Autopilot to this session', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const w = world(on, {
+    asks: [PROCEED],
+    pid: '4242',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }), [lock]: JSON.stringify({ id: 'other-load', at: NOW, pid: '777', name: 'release-train' }) },
+    model: byKind([PROCEED]),
+  })
+  await start($, w)
+  const ui = await $.ui.mount({ ...FLEET, surface: 'terminal' })
+  await ui.press({ key: 'ap:here' })
+  await ui.unmount()
+  expect(JSON.parse(w.files.get(lock)!.text).pid).toBe('4242')
+  expect(w.toasts.some(t => /runs in this session now/.test(t))).toBe(true)
+  await w.clock.advance(25_000)
+  expect(w.answers().map(c => c.args.ask_id)).toEqual(['proceed'])
+})
+
+test('a session that lost the lock while deciding does not send its answer', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const routine = byKind([PROCEED])
+  let w!: World
+  w = world(on, {
+    asks: [PROCEED],
+    pid: '4242',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }) },
+    model: (prompt, id) => {
+      // The person moved Autopilot to another session mid-decision.
+      w.files.set(lock, { text: JSON.stringify({ id: 'moved-here', at: w.clock.now(), pid: '777' }), mtime: NOW, mode: '0600' })
+      return routine(prompt, id)
+    },
+  })
+  await start($, w)
+  expect(w.prompts.length).toBeGreaterThan(0)
+  expect(w.answers()).toHaveLength(0)
+  expect(JSON.parse(w.files.get(lock)!.text).id).toBe('moved-here')
+})
+
+test('without CLAUDE_PID the lock names the session by its parent process, when a session file names it', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const w = world(on, {
+    ppid: '5555',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }), [`${HOME}/.claude/sessions/5555.json`]: JSON.stringify({ pid: 5555, name: 'fleet autopilot', cwd: `${HOME}/repos/atlas` }) },
+  })
+  await start($, w)
+  expect(JSON.parse(w.files.get(lock)!.text)).toMatchObject({ pid: '5555', name: 'fleet autopilot', cwd: `${HOME}/repos/atlas` })
+})
+
+test('a parent process with no session file is not taken for this session', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const w = world(on, { ppid: '1', files: { [POLICY]: policyYaml({ mode: 'routine' }) } })
+  await start($, w)
+  expect(JSON.parse(w.files.get(lock)!.text)).toMatchObject({ pid: '', name: '' })
 })

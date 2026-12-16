@@ -151,6 +151,14 @@ overlay on top of the standing policy, for that train only:
 - `action: stop` turns Autopilot off until `start` (the mode is kept); `s` in the strip.
 - `action: mode` with `mode` switches mode. Read the new mode's words back to the person.
 
+## Which session runs it
+
+- One Claude Code session on the machine runs Autopilot; the others stand by and say which
+  session leads. `autopilot_status` gives it as `runs_in`.
+- "Run Autopilot here": `autopilot_control` with `action: run_here`. It moves at once; the
+  session that ran it stands by on its next poll. `start` and `resume` also move it to the
+  session they are called from. In a standing-by strip, `h` (Run here) does the same.
+
 ## Explain and the journal
 
 - "Why did you answer that?": `autopilot_journal` with the `ask_id` (or the run's `run_id`).

@@ -3,6 +3,16 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.11
+
+- Move Autopilot to the session you are in: `run_here` (ask Claude), or `h` (Run here) in a
+  standing-by strip. Starting or resuming Autopilot from a session also moves it there. It used
+  to stay with whichever session first noticed the old one had gone quiet for 90 seconds.
+- A session that is no longer the one running Autopilot does not send an answer it was still
+  deciding: the session that runs it now decides that question again.
+- The strip and `autopilot_status` (`runs_in`) name the session that runs Autopilot. It used to
+  say only "another one".
+
 ## 0.7.10
 
 - improve-deputy changes single manifest overrides with `patch_set` and `patch_remove`, which leave

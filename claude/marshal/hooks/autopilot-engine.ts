@@ -77,29 +77,51 @@ export const ap = {
 // renewing (closed session) is taken over after LEAD_STALE_MS.
 export const LEAD_STALE_MS = 90_000
 
-// Which Claude Code session this is: its process id (CLAUDE_PID, the same
-// across /reload-plugins) and, from ~/.claude/sessions/<pid>.json, its name
-// and folder. Read once per load; empty when it cannot be read.
+// Which Claude Code session this is: its process id (the same across
+// /reload-plugins) and, from ~/.claude/sessions/<pid>.json, its name and
+// folder. Read once per load; empty when it cannot be read.
+//
+// CLAUDE_PID is set in the shells of Claude's own Bash tool, not in the
+// Claude Code process, so the plugin's sh usually has none: its parent (PPID)
+// is the Claude Code process itself, taken when a session file names it.
 export type Owner = { pid: string; name: string; cwd: string }
+
+type SessionFile = { name?: unknown; cwd?: unknown }
+
+async function sessionFile($: EngineInterface, pid: string): Promise<SessionFile | undefined> {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) return undefined
+    const text = await readText($, `${home}/.claude/sessions/${pid}.json`)
+    return text ? (JSON.parse(text) as SessionFile) : undefined
+  } catch {
+    return undefined
+  }
+}
 
 async function whoAmI($: EngineInterface): Promise<Owner> {
   if (ap.owner) return ap.owner
   const owner: Owner = { pid: '', name: '', cwd: '' }
+  let s: SessionFile | undefined
   try {
-    const r = await $.process.run(['sh', '-c', 'printf %s "$CLAUDE_PID"'], { timeoutMs: 5000 })
-    if (r.exitCode === 0 && /^\d+$/.test(r.stdout.trim())) owner.pid = r.stdout.trim()
+    const r = await $.process.run(['sh', '-c', 'printf "%s %s" "$CLAUDE_PID" "$PPID"'], { timeoutMs: 5000 })
+    // "<CLAUDE_PID> <PPID>", the first empty when CLAUDE_PID is unset.
+    const m = r.exitCode === 0 ? /^(\d*)(?: (\d*))?$/.exec(r.stdout.replace(/\s+$/, '')) : null
+    const claudePid = m?.[1] ?? ''
+    const parent = m?.[2] ?? ''
+    if (/^\d+$/.test(claudePid)) {
+      owner.pid = claudePid
+      s = await sessionFile($, claudePid)
+    } else if (/^\d+$/.test(parent)) {
+      s = await sessionFile($, parent)
+      if (s) owner.pid = parent
+    }
   } catch {
     // No shell: the lock works by load id alone.
   }
-  if (owner.pid) {
-    try {
-      const home = await $.env.get('HOME')
-      const s = JSON.parse((await readText($, `${home}/.claude/sessions/${owner.pid}.json`)) ?? '{}') as { name?: unknown; cwd?: unknown }
-      if (typeof s.name === 'string') owner.name = s.name
-      if (typeof s.cwd === 'string') owner.cwd = s.cwd
-    } catch {
-      // The name is a label; the pid is what the lock needs.
-    }
+  if (s) {
+    if (typeof s.name === 'string') owner.name = s.name
+    if (typeof s.cwd === 'string') owner.cwd = s.cwd
   }
   ap.owner = owner
   return owner
@@ -128,10 +150,36 @@ export function leaderWords(l: Pick<Lock, 'pid' | 'name' | 'cwd'>, home = ''): s
   return l.pid ? `process ${l.pid}` : 'another one'
 }
 
+const NO_LOCK: Lock = { id: '', at: 0, pid: '', name: '', cwd: '', version: '' }
+
+async function lockPath($: EngineInterface): Promise<string> {
+  return `${await dataDir($)}/leader.json`
+}
+
+async function readLock($: EngineInterface, path: string): Promise<Lock> {
+  try {
+    const v = JSON.parse((await readText($, path)) ?? '') as Record<string, unknown>
+    const s = (k: string) => (typeof v[k] === 'string' ? (v[k] as string) : '')
+    return { id: s('id'), at: typeof v.at === 'number' ? v.at : 0, pid: s('pid'), name: s('name'), cwd: s('cwd'), version: s('version') }
+  } catch {
+    return NO_LOCK
+  }
+}
+
+// Whether a lock is this session's: its load id, or the same Claude Code
+// process after a reload (same pid, new load id).
+function isMine(l: Lock, me: Owner): boolean {
+  return l.id === ap.sessionId || (me.pid !== '' && l.pid === me.pid)
+}
+
+async function writeLock($: EngineInterface, path: string, now: number, me: Owner): Promise<void> {
+  await writePrivate($, path, JSON.stringify({ id: ap.sessionId, at: now, pid: me.pid, name: me.name, cwd: me.cwd, version: versions.current }))
+}
+
 export async function leads($: EngineInterface, now: number): Promise<boolean> {
   let path = ''
   try {
-    path = `${await dataDir($)}/leader.json`
+    path = await lockPath($)
   } catch {
     return true
   }
@@ -139,37 +187,76 @@ export async function leads($: EngineInterface, now: number): Promise<boolean> {
   // The version decides takeovers and goes into the lock: read it here if
   // the plugin's startup has not yet.
   if (!versions.current) await readCurrent($)
-  const read = async (): Promise<Lock> => {
-    try {
-      const v = JSON.parse((await readText($, path)) ?? '') as Record<string, unknown>
-      const s = (k: string) => (typeof v[k] === 'string' ? (v[k] as string) : '')
-      return { id: s('id'), at: typeof v.at === 'number' ? v.at : 0, pid: s('pid'), name: s('name'), cwd: s('cwd'), version: s('version') }
-    } catch {
-      return { id: '', at: 0, pid: '', name: '', cwd: '', version: '' }
-    }
-  }
-  const cur = await read()
+  const cur = await readLock($, path)
   // Another session holds a fresh lock. The same Claude Code process after a
-  // reload (same pid, new load id) takes it back at once, and so does a
-  // session whose plugin is newer than the holder's.
-  const mine = cur.id === ap.sessionId || (me.pid !== '' && cur.pid === me.pid)
-  if (cur.id && !mine && now - cur.at < LEAD_STALE_MS && !outranks(versions.current, cur.version)) {
+  // reload takes it back at once, and so does a session whose plugin is
+  // newer than the holder's.
+  if (cur.id && !isMine(cur, me) && now - cur.at < LEAD_STALE_MS && !outranks(versions.current, cur.version)) {
     ap.leader = cur
     return false
   }
   try {
-    await writePrivate($, path, JSON.stringify({ id: ap.sessionId, at: now, pid: me.pid, name: me.name, cwd: me.cwd, version: versions.current }))
+    await writeLock($, path, now, me)
   } catch {
     // Cannot write the lock (no shell): act alone, as before.
     return true
   }
   // Two sessions that wrote at once: the one whose write stayed leads.
-  const after = await read()
+  const after = await readLock($, path)
   if (after.id && after.id !== ap.sessionId) {
     ap.leader = after
     return false
   }
   return true
+}
+
+// The person asked for Autopilot in this session (start, resume or "run
+// here"): this session takes the lock now, whoever holds it, so the move
+// does not wait for the lock to go stale and race every other session. The
+// session that led reads a fresh lock that is not its own on its next poll
+// and stands by; an answer it was about to send checks the lock first
+// (stillLeads). Returns false when the lock could not be written.
+export async function claimLead($: EngineInterface): Promise<boolean> {
+  if (ap.spaceHosted) return true
+  try {
+    const path = await lockPath($)
+    const me = await whoAmI($)
+    if (!versions.current) await readCurrent($)
+    await writeLock($, path, await $.clock.now(), me)
+    ap.leader = undefined
+    return (await readLock($, path)).id === ap.sessionId
+  } catch {
+    return false
+  }
+}
+
+// Right before an answer: whether this session still holds the lock. A
+// decision can take minutes, and another session may have been given
+// Autopilot meanwhile. Without a readable lock it acts, as before.
+export async function stillLeads($: EngineInterface): Promise<boolean> {
+  if (ap.spaceHosted) return true
+  try {
+    const cur = await readLock($, await lockPath($))
+    if (!cur.id || isMine(cur, await whoAmI($))) return true
+    ap.leader = cur
+    return false
+  } catch {
+    return true
+  }
+}
+
+// Who runs Autopilot, in words: "this session", or the session that leads.
+export async function leaderNow($: EngineInterface): Promise<{ here: boolean; words: string }> {
+  if (ap.spaceHosted) return { here: true, words: 'this session' }
+  try {
+    const cur = await readLock($, await lockPath($))
+    const now = await $.clock.now()
+    if (!cur.id || now - cur.at >= LEAD_STALE_MS) return { here: false, words: 'no session yet: the next session to poll takes it' }
+    if (isMine(cur, await whoAmI($))) return { here: true, words: 'this session' }
+    return { here: false, words: leaderWords(cur, (await $.env.get('HOME')) ?? '') }
+  } catch {
+    return { here: true, words: 'this session' }
+  }
 }
 
 export function resetEngine(): void {
@@ -407,6 +494,9 @@ export function viaNote(ruleId: string): string {
 }
 
 async function act($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, v: Extract<Verdict, { kind: 'answer' }>, apc: ApCell): Promise<void> {
+  // Autopilot moved to another session while this one decided: that one
+  // decides the ask again; this one sends nothing.
+  if (!(await stillLeads($))) return
   const args: Record<string, unknown> = { ask_id: a.askId, answer: v.answer }
   if (apc.hasVia) args.via = viaNote(v.ruleId)
   try {
@@ -993,7 +1083,7 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
   // it writes is read again when this session takes over.
   if (!ap.spaceHosted && !(await leads($, now))) {
     ap.standby = true
-    await setView($, { ...EMPTY_AUTOPILOT, state: policy.enabled ? (policy.paused ? 'paused' : 'on') : 'off', reason: `runs in another Claude Code session, ${ap.leader ? leaderWords(ap.leader, (await $.env.get('HOME')) ?? '') : 'on this machine'}; this one stands by`, mode: policy.mode })
+    await setView($, { ...EMPTY_AUTOPILOT, state: policy.enabled ? (policy.paused ? 'paused' : 'on') : 'off', reason: `runs in another Claude Code session, ${ap.leader ? leaderWords(ap.leader, (await $.env.get('HOME')) ?? '') : 'on this machine'}; this one stands by`, mode: policy.mode, standby: true })
     return handled
   }
   if (ap.standby) {
