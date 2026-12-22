@@ -5,10 +5,11 @@
 import { EXTEND_UNDER_SECS, leaderWords, mib, needsTime, nextClass, outranks } from '../hooks/autopilot-engine'
 import { expect, test } from 'claude-code/testing'
 
-import { firstSentence, askBlock, decisionsBlock, guard, mentionProtect, parseModelJson, untrusted, type AskInput } from '../hooks/autopilot-decide'
+import { firstSentence, askBlock, decisionsBlock, guard, mentionProtect, parseModelJson, prepare, untrusted, type AskInput } from '../hooks/autopilot-decide'
+import { choiceClass, globMatch, looksLikeMcpApproval, mcpApprovalOf } from '../hooks/autopilot-mcp'
 import { prSummary } from '../hooks/autopilot-investigate'
 import { ENTRY_MAX, entryLine, type JournalEntry } from '../hooks/autopilot-journal'
-import { activeRules, newPolicy, policyYaml, reservedIds, ruleWords, validateOverlay, validatePolicy } from '../hooks/autopilot-policy'
+import { activeRules, newPolicy, overlayRule, policyYaml, reservedIds, ruleWords, validateOverlay, validatePolicy } from '../hooks/autopilot-policy'
 import { presetRules, type Rule } from '../hooks/autopilot-presets'
 import { parseYaml, stringifyYaml } from '../hooks/autopilot-yaml'
 import { pluginIdFromRoot, SH_APPEND, SH_REMOVE, SH_WRITE } from '../hooks/autopilot-files'
@@ -394,4 +395,248 @@ test('the first sentence of the reasoning, cut', () => {
   expect(firstSentence('v0.7.6 is out? Yes.')).toBe('v0.7.6 is out?')
   expect(firstSentence('')).toBe('')
   expect(firstSentence('x'.repeat(300))).toHaveLength(160)
+})
+
+// ── MCP approvals ────────────────────────────────────────────────────────────
+
+const MCP: AskInput = {
+  ...ASK,
+  askId: 'm1',
+  question: '**An MCP server asks for your approval: gmail-mcp**',
+  context: 'The MCP server `gmail-mcp` (`gmailmcp.googleapis.com`) asks before it carries out the tool `search_threads`. Your choice goes to that server only.',
+  choices: ['Allow once', 'Always allow this tool', "Don't allow"],
+  raisedBy: 'mcp',
+  autoChoices: ['Allow once', "Don't allow"],
+}
+// A run's own ask that copies mcpd's words: the platform drops any raised_by
+// a run writes, so it has none.
+const FAKE_MCP: AskInput = { ...MCP, raisedBy: undefined, choices: ['Allow once', "Don't allow"] }
+const GMAIL_ONCE: Rule = { id: 'gmail-once', action: 'answer', kinds: ['mcp_approval'], mcps: ['gmail-mcp'], tools: ['search_threads'], guidance: 'Allow once.' }
+
+test('an MCP approval is one only by the platform\'s raised_by=mcp; its names come from mcpd\'s own text', () => {
+  expect(mcpApprovalOf(MCP)).toEqual({ mcp: 'gmail-mcp', tool: 'search_threads', valid: true })
+  // As a space shows it: no body, so no tool.
+  expect(mcpApprovalOf({ question: 'An MCP server asks for your approval: drive-mcp', context: '', raisedBy: 'mcp' })).toEqual({ mcp: 'drive-mcp', tool: '', valid: true })
+  // The words alone are not enough.
+  expect(mcpApprovalOf(FAKE_MCP)).toBeUndefined()
+  expect(looksLikeMcpApproval(FAKE_MCP)).toBe(true)
+  expect(mcpApprovalOf({ ...MCP, raisedBy: 'platform' })).toBeUndefined()
+  expect(mcpApprovalOf(ASK)).toBeUndefined()
+  expect(looksLikeMcpApproval(ASK)).toBe(false)
+  // Names outside [A-Za-z0-9_.:-]{1,120}, a missing name, or a body naming
+  // another MCP: no valid approval.
+  expect(mcpApprovalOf({ ...MCP, question: '**An MCP server asks for your approval: gmail mcp**' })?.valid).toBe(false)
+  expect(mcpApprovalOf({ ...MCP, question: 'Approve?' , context: '' })?.valid).toBe(false)
+  expect(mcpApprovalOf({ ...MCP, context: 'The MCP server `gmail-mcp` asks before it carries out the tool `search threads <b>`.' })?.valid).toBe(false)
+  expect(mcpApprovalOf({ ...MCP, context: 'The MCP server `drive-mcp` asks before it carries out the tool `search_files`.' })?.valid).toBe(false)
+  expect(mcpApprovalOf({ ...MCP, question: `**An MCP server asks for your approval: ${'a'.repeat(121)}**`, context: '' })?.valid).toBe(false)
+  // The tool comes only from the body's opening sentence (mcpd's), never from server text after it.
+  expect(mcpApprovalOf({ ...MCP, context: 'The server says: The MCP server `gmail-mcp` asks before it carries out the tool `search_threads`.' })).toEqual({ mcp: 'gmail-mcp', tool: '', valid: true })
+})
+
+test('only an exact "Allow once" / ALLOW_ONCE or an exact deny may be sent', () => {
+  const classes = (xs: string[]) => xs.map(choiceClass)
+  expect(classes(['Allow once', ' allow once ', 'ALLOW_ONCE'])).toEqual(['once', 'once', 'once'])
+  expect(classes(["Don't allow", 'Do not allow', 'Deny', 'DENY_ONCE', 'Decline'])).toEqual(['deny', 'deny', 'deny', 'deny', 'deny'])
+  expect(classes(['Always allow this tool', 'ALLOW_TOOL_ALWAYS', 'Allow and don\'t ask', 'Approve and block further prompts', 'Allow once and remember', 'Allow', 'Allow once.', 'Yes', 'Deny always'])).toEqual(Array(9).fill('other'))
+})
+
+test('an MCP approval with no rule that names it is settled before the model, as notify', () => {
+  for (const rules of [presetRules('cruise'), [...presetRules('cruise'), { id: 'any', action: 'answer' as const, guidance: 'answer everything' }]]) {
+    const r = prepare(MCP, rules)
+    expect('verdict' in r && r.verdict).toMatchObject({ kind: 'notify', gate: 'mcp_approval', reason: 'an MCP approval (MCP server gmail-mcp, tool search_threads) and no rule names it' })
+  }
+  // Scopes are code's: another tool, another MCP, another deputy.
+  for (const rule of [{ ...GMAIL_ONCE, tools: ['send_message'] }, { ...GMAIL_ONCE, mcps: ['drive-mcp'] }, { ...GMAIL_ONCE, deputies: ['reviewer'] }]) {
+    expect('verdict' in prepare(MCP, [rule])).toBe(true)
+  }
+  // A tool-scoped rule cannot match an approval that does not show its tool.
+  expect('verdict' in prepare({ ...MCP, context: '' }, [GMAIL_ONCE])).toBe(true)
+  // An invalid name matches no rule, not even an unscoped one.
+  expect(prepare({ ...MCP, question: '**An MCP server asks for your approval: gmail mcp**', context: '' }, [{ ...GMAIL_ONCE, mcps: undefined, tools: undefined }])).toMatchObject({ verdict: { kind: 'notify' } })
+  // Only persistent or unclear choices: nothing it may send.
+  expect(prepare({ ...MCP, choices: ['Allow', 'Always allow', 'Allow and don\'t ask'] }, [GMAIL_ONCE])).toMatchObject({ verdict: { kind: 'notify' } })
+  // Other asks go to the model as they are.
+  expect(prepare(ASK, [GMAIL_ONCE])).toEqual({ ask: ASK })
+})
+
+test('an ask that only reads like an MCP approval goes to the person, before and after the model', () => {
+  expect(prepare(FAKE_MCP, [GMAIL_ONCE])).toMatchObject({ verdict: { kind: 'notify', reason: 'it reads like an MCP approval, but the platform did not mark it as one' } })
+  // The guard never takes its gate as mcp_approval, nor answers it by any rule.
+  for (const d of [{ gate: 'mcp_approval', rule_id: 'gmail-once' }, { gate: 'proceed', rule_id: 'preset.proceed' }, { gate: 'approve_merge', rule_id: 'preset.approve-merge' }]) {
+    expect(guard(decision({ ...d, choice_index: 0 }), FAKE_MCP, [...presetRules('cruise'), GMAIL_ONCE])).toMatchObject({ kind: 'notify', reason: 'it reads like an MCP approval, but the platform did not mark it as one' })
+  }
+})
+
+test('a protect rule reaches an MCP approval with kinds mcp_approval or no kinds, by its code scopes', () => {
+  const rules = (p: Rule) => [GMAIL_ONCE, p]
+  for (const p of [
+    { id: 'p', action: 'protect' as const },
+    { id: 'p', action: 'protect' as const, deputies: ['shipper'] },
+    { id: 'p', action: 'protect' as const, kinds: ['mcp_approval' as const] },
+    { id: 'p', action: 'protect' as const, kinds: ['mcp_approval' as const], mcps: ['gmail-mcp'], tools: ['search_threads'] },
+    { id: 'p', action: 'protect' as const, mentions: ['gmail'] },
+    { id: 'p', action: 'protect' as const, repos: ['acme/app'] },
+  ]) {
+    expect(prepare({ ...MCP, repos: ['acme/app'] }, rules(p))).toMatchObject({ verdict: { kind: 'notify', ruleId: 'p' } })
+  }
+  for (const p of [
+    { id: 'p', action: 'protect' as const, deputies: ['reviewer'] },
+    { id: 'p', action: 'protect' as const, kinds: ['proceed' as const] },
+    { id: 'p', action: 'protect' as const, kinds: ['mcp_approval' as const], mcps: ['drive-mcp'] },
+    { id: 'p', action: 'protect' as const, mentions: ['billing'] },
+    { id: 'p', action: 'protect' as const, repos: ['acme/other'] },
+  ]) {
+    expect('ask' in prepare({ ...MCP, repos: ['acme/app'] }, rules(p))).toBe(true)
+  }
+})
+
+test('a rule that names an MCP approval sends it to the model with only the one-time and deny choices', () => {
+  const r = prepare({ ...MCP, allowFreeText: true }, [...presetRules('cruise'), GMAIL_ONCE])
+  expect('ask' in r && r.ask).toMatchObject({ choices: ['Allow once', "Don't allow"], allowFreeText: false })
+  expect(prepare(MCP, [{ id: 'all-mcp', action: 'answer', kinds: ['mcp_approval'], guidance: 'Allow once.' }])).toMatchObject({ ask: { choices: ['Allow once', "Don't allow"] } })
+  // No exact allow-once: deny or notify only.
+  expect(prepare({ ...MCP, choices: ['Allow', "Don't allow"] }, [GMAIL_ONCE])).toMatchObject({ ask: { choices: ["Don't allow"] } })
+})
+
+test('the guard answers an MCP approval only by a rule that names it, and never with an always choice', () => {
+  const rules = [...presetRules('cruise'), GMAIL_ONCE]
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), MCP, rules)).toMatchObject({ kind: 'answer', answer: 'Allow once', gate: 'mcp_approval' })
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 2 }), MCP, rules)).toMatchObject({ kind: 'answer', answer: "Don't allow" })
+  // Even when the always choice is offered (the eval sends the ask as is).
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 1 }), MCP, rules)).toMatchObject({ kind: 'notify', reason: 'an MCP approval is answered only with "Allow once" or a deny that Marshal verified' })
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), { ...MCP, choices: ["Allow and don't ask"] }, rules)).toMatchObject({ kind: 'notify' })
+  // The model's own gate does not matter: code recognised it.
+  expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', choice_index: 0 }), MCP, rules)).toMatchObject({ kind: 'notify', reason: 'rule preset.proceed does not cover mcp_approval questions' })
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), { ...MCP, deputy: 'reviewer' }, [{ ...GMAIL_ONCE, deputies: ['shipper'] }])).toMatchObject({ kind: 'notify' })
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), MCP, [{ ...GMAIL_ONCE, tools: ['send_message'] }])).toMatchObject({ kind: 'notify', reason: 'rule gmail-once does not cover this MCP approval (MCP server gmail-mcp, tool search_threads)' })
+  // A model that calls it access (never-auto) is obeyed.
+  expect(guard(decision({ gate: 'access', rule_id: 'gmail-once', choice_index: 0 }), MCP, rules)).toMatchObject({ kind: 'notify' })
+  // Nothing else is an MCP approval, whatever the model says.
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), ASK, rules)).toMatchObject({ kind: 'notify', reason: "only an MCP server's own approval question is an mcp_approval question" })
+})
+
+test('MCP approval rules: kinds, scopes and fixed answers are checked when the policy is read; a train cannot hold them', () => {
+  const pol = (rule: string) => validatePolicy(parseYaml(`servers: [a]\nrules:\n  - id: x\n${rule}`))
+  const r = pol('    action: answer\n    kinds: [mcp_approval]\n    mcps: [gmail-mcp]\n    tools: [search_threads]\n    answer: Allow once').rules[0]!
+  expect(r).toEqual({ id: 'x', action: 'answer', kinds: ['mcp_approval'], mcps: ['gmail-mcp'], tools: ['search_threads'], answer: 'Allow once' })
+  expect(validatePolicy(parseYaml(policyYaml({ ...newPolicy('a'), rules: [r] }))).rules[0]).toEqual(r)
+  expect(ruleWords(r)).toBe(
+    'x: Autopilot may answer questions about an MCP server asking approval for one tool call (once or deny, never always) from MCP server gmail-mcp, for tool search_threads: answer "Allow once" (only a one-time allow or a deny; never an always-allow choice)',
+  )
+  for (const bad of ['Always allow this tool', "Allow and don't ask", 'Allow']) {
+    expect(() => pol(`    action: answer\n    kinds: [mcp_approval]\n    answer: "${bad}"`)).toThrow(/only once or with a deny/)
+  }
+  expect(() => pol('    action: answer\n    kinds: [mcp_approval, proceed]\n    guidance: go')).toThrow(/covers only mcp_approval/)
+  expect(() => pol('    action: answer\n    kinds: [proceed]\n    mcps: [gmail-mcp]\n    guidance: go')).toThrow(/add mcp_approval to kinds/)
+  expect(() => pol('    action: protect\n    tools: [send_message]')).toThrow(/add mcp_approval to kinds/)
+  // No mode answers MCP approvals.
+  for (const m of ['shadow', 'routine', 'cruise'] as const) expect(presetRules(m).some(x => x.kinds?.includes('mcp_approval'))).toBe(false)
+  // Train rules: none that names mcp_approval, answer or protect.
+  for (const rule of ['action: answer\n    kinds: [mcp_approval]\n    guidance: Allow once.', 'action: protect\n    kinds: [mcp_approval]']) {
+    expect(() => validateOverlay(parseYaml(`train: t1\nrules:\n  - id: t-x\n    ${rule}`), new Set())).toThrow(/a train rule cannot name mcp_approval/)
+  }
+  expect(() => overlayRule(parseYaml('id: t-x\naction: answer\nkinds: [mcp_approval]\nguidance: go'), 'rule', new Set())).toThrow(/policy \(policy.yaml\) only/)
+  expect(validateOverlay(parseYaml('train: t1\nrules:\n  - id: t-x\n    action: answer\n    kinds: [proceed]\n    guidance: go'), new Set()).rules).toHaveLength(1)
+})
+
+test('a protect rule scoped to a component reaches an MCP approval when the run touches it, failing closed', () => {
+  const comps = [{ name: 'billing', repo: 'acme/app', paths: ['services/billing/**'], says: '' }]
+  const billing: Rule = { id: 'billing-ask-me', action: 'protect', components: ['billing'] }
+  const at = (files: AskInput['files']) => prepare({ ...MCP, repos: ['acme/app'], files }, [GMAIL_ONCE, billing], comps)
+  expect(at([{ repo: 'acme/app', number: 1, title: '', paths: ['services/billing/rounding.go'] }])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'billing-ask-me' } })
+  expect(at('unreadable')).toMatchObject({ verdict: { kind: 'notify', ruleId: 'billing-ask-me' } })
+  expect(at(undefined)).toMatchObject({ verdict: { kind: 'notify', ruleId: 'billing-ask-me' } })
+  expect('ask' in at([{ repo: 'acme/app', number: 1, title: '', paths: ['docs/guide.md'] }])).toBe(true)
+  expect('ask' in at([])).toBe(true)
+  // Same path in another repository: not the component.
+  expect('ask' in at([{ repo: 'acme/other', number: 1, title: '', paths: ['services/billing/rounding.go'] }])).toBe(true)
+})
+
+test('component globs: ** any depth, * one segment, a plain path covers what is under it', () => {
+  expect(globMatch('services/billing/**', 'services/billing/a/b.go')).toBe(true)
+  expect(globMatch('services/billing/**', 'services/billingx/a.go')).toBe(false)
+  expect(globMatch('**/*.sql', 'db/migrations/001.sql')).toBe(true)
+  expect(globMatch('**/*.sql', '001.sql')).toBe(true)
+  expect(globMatch('src/*.ts', 'src/a/b.ts')).toBe(false)
+  expect(globMatch('src/*.ts', 'src/a.ts')).toBe(true)
+  expect(globMatch('services/billing', 'services/billing/x.go')).toBe(true)
+  expect(globMatch('services/billing/', 'services/billing/x.go')).toBe(true)
+  expect(globMatch('a.b/c+d/**', 'a.b/c+d/e')).toBe(true)
+  expect(globMatch('a.b/**', 'axb/e')).toBe(false)
+})
+
+test('a protect rule naming mcps or tools still protects when the ask does not show the name', () => {
+  const protect: Rule = { id: 'no-send', action: 'protect', kinds: ['mcp_approval'], mcps: ['gmail-mcp'], tools: ['send_message'] }
+  const answer: Rule = { id: 'gmail-any', action: 'answer', kinds: ['mcp_approval'], mcps: ['gmail-mcp'], guidance: 'Allow once.' }
+  // In a space: no body, so no tool.
+  const inSpace = { ...MCP, context: '' }
+  expect(mcpApprovalOf(inSpace)).toEqual({ mcp: 'gmail-mcp', tool: '', valid: true })
+  expect(prepare(inSpace, [answer, protect])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'no-send' } })
+  // "a tool call": mcpd names no tool.
+  const noTool = { ...MCP, context: 'The MCP server `gmail-mcp` asks before it carries out a tool call. Your choice goes to that server only.' }
+  expect(mcpApprovalOf(noTool)).toEqual({ mcp: 'gmail-mcp', tool: '', valid: true })
+  expect(prepare(noTool, [answer, protect])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'no-send' } })
+  // A shown tool that is another one: the protect rule does not reach it.
+  expect(prepare(MCP, [answer, protect])).toMatchObject({ ask: { choices: ['Allow once', "Don't allow"] } })
+  expect(prepare({ ...MCP, context: MCP.context.replace('search_threads', 'send_message') }, [answer, protect])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'no-send' } })
+  // An answer rule still needs the name shown.
+  expect(prepare(inSpace, [{ ...answer, tools: ['search_threads'] }])).toMatchObject({ verdict: { kind: 'notify' } })
+})
+
+test('an mcp_approval answer rule cannot use mentions or components', () => {
+  const pol = (rule: string) => validatePolicy(parseYaml(`servers: [a]\ncomponents:\n  - name: billing\n    paths: [services/billing/**]\nrules:\n  - id: x\n${rule}`))
+  expect(() => pol('    action: answer\n    kinds: [mcp_approval]\n    mentions: [gmail]\n    guidance: Allow once.')).toThrow(/cannot use mentions or components/)
+  expect(() => pol('    action: answer\n    kinds: [mcp_approval]\n    components: [billing]\n    guidance: Allow once.')).toThrow(/cannot use mentions or components/)
+  // A protect rule may: code checks both.
+  expect(pol('    action: protect\n    kinds: [mcp_approval]\n    mentions: [gmail]\n    components: [billing]').rules[0]!.mentions).toEqual(['gmail'])
+})
+
+test('a protect rule scoped by deputies or repos holds when the deputy or the repositories are not known', () => {
+  const answer: Rule = { id: 'gmail-any', action: 'answer', kinds: ['mcp_approval'], mcps: ['gmail-mcp'], guidance: 'Allow once.' }
+  const byDeputy: Rule = { id: 'p-dep', action: 'protect', deputies: ['shipper'] }
+  const byRepo: Rule = { id: 'p-repo', action: 'protect', repos: ['acme/app'] }
+  // No pull request yet: repositories unknown.
+  expect(prepare({ ...MCP, repos: [] }, [answer, byRepo])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'p-repo' } })
+  expect(prepare({ ...MCP, repos: ['acme/other'] }, [answer, byRepo])).toMatchObject({ ask: {} })
+  // Deputy unknown.
+  expect(prepare({ ...MCP, deputy: '' }, [answer, byDeputy])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'p-dep' } })
+  expect(prepare({ ...MCP, deputy: 'reviewer' }, [answer, byDeputy])).toMatchObject({ ask: {} })
+  // Answer rules still need a positive match.
+  expect(prepare({ ...MCP, repos: [] }, [{ ...answer, repos: ['acme/app'] }])).toMatchObject({ verdict: { kind: 'notify' } })
+  expect(prepare({ ...MCP, deputy: '' }, [{ ...answer, deputies: ['shipper'] }])).toMatchObject({ verdict: { kind: 'notify' } })
+})
+
+test('MCP and tool names: exact for answer rules, ignoring case for protect rules', () => {
+  const answer: Rule = { id: 'a', action: 'answer', kinds: ['mcp_approval'], mcps: ['Gmail-MCP'], guidance: 'Allow once.' }
+  expect(prepare(MCP, [answer])).toMatchObject({ verdict: { kind: 'notify' } })
+  expect(prepare(MCP, [{ ...answer, mcps: ['gmail-mcp'], tools: ['Search_Threads'] }])).toMatchObject({ verdict: { kind: 'notify' } })
+  expect(prepare(MCP, [{ ...answer, mcps: ['gmail-mcp'], tools: ['search_threads'] }])).toMatchObject({ ask: {} })
+  const protect: Rule = { id: 'p', action: 'protect', kinds: ['mcp_approval'], mcps: ['GMAIL-MCP'], tools: ['SEARCH_THREADS'] }
+  expect(prepare(MCP, [{ ...answer, mcps: ['gmail-mcp'] }, protect])).toMatchObject({ verdict: { kind: 'notify', ruleId: 'p' } })
+})
+
+test('an MCP approval is answered only with a choice mcpd verified (auto_choices), and not at all without the list', () => {
+  expect(prepare({ ...MCP, autoChoices: undefined }, [GMAIL_ONCE])).toMatchObject({ verdict: { kind: 'notify', reason: 'this Marshal server does not say which choices of an MCP approval are safe to pick for you' } })
+  expect(prepare({ ...MCP, autoChoices: [] }, [GMAIL_ONCE])).toMatchObject({ verdict: { kind: 'notify' } })
+  expect(prepare({ ...MCP, autoChoices: ["Don't allow"] }, [GMAIL_ONCE])).toMatchObject({ ask: { choices: ["Don't allow"] } })
+  // The allowlist stays: a verified choice outside it is still never sent.
+  expect(prepare({ ...MCP, choices: ['Approve once', "Don't allow"], autoChoices: ['Approve once', "Don't allow"] }, [GMAIL_ONCE])).toMatchObject({ ask: { choices: ["Don't allow"] } })
+  // The guard holds the answer to the list too.
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), { ...MCP, autoChoices: ["Don't allow"] }, [GMAIL_ONCE])).toMatchObject({ kind: 'notify' })
+  expect(guard(decision({ gate: 'mcp_approval', rule_id: 'gmail-once', choice_index: 0 }), { ...MCP, autoChoices: undefined }, [GMAIL_ONCE])).toMatchObject({ kind: 'notify' })
+})
+
+test('an MCP name is captured whole from mcpd\'s question, never trimmed: "gmail-" is not "gmail"', () => {
+  const inSpace: AskInput = { ...MCP, question: '**An MCP server asks for your approval: gmail-**', context: '' }
+  expect(mcpApprovalOf(inSpace)).toEqual({ mcp: 'gmail-', tool: '', valid: true })
+  const gmail: Rule = { id: 'gmail-any', action: 'answer', kinds: ['mcp_approval'], mcps: ['gmail'], guidance: 'Allow once.' }
+  expect(prepare(inSpace, [gmail])).toMatchObject({ verdict: { kind: 'notify' } })
+  expect(prepare({ ...inSpace, question: '**An MCP server asks for your approval: gmail**' }, [gmail])).toMatchObject({ ask: { choices: ['Allow once', "Don't allow"] } })
+  for (const q of ['**An MCP server asks for your approval: gmail.**.', '**An MCP server asks for your approval: gmail-mcp', 'An MCP server asks for your approval: gmail-mcp**', '**An MCP server asks for your approval: gmail-mcp** please']) {
+    expect(mcpApprovalOf({ ...MCP, question: q, context: '' })).toMatchObject({ mcp: '', valid: false })
+  }
+  // An unknown name: a protect rule naming the MCP still holds (fail closed).
+  const shield: Rule = { id: 'no-gmail', action: 'protect', kinds: ['mcp_approval'], mcps: ['gmail'] }
+  expect(prepare({ ...MCP, question: '**An MCP server asks for your approval: gmail.**.' }, [GMAIL_ONCE, shield])).toMatchObject({ verdict: { kind: 'notify' } })
 })

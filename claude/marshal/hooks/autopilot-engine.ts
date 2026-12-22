@@ -380,12 +380,20 @@ async function readAsk($: EngineInterface, server: string, a: FleetAsk, apc: ApC
     const offered = Array.isArray(req.choices) ? choicesOf(req.choices) : { shown: a.choices, exact: exactChoices(a) }
     const choices = offered.exact
     const resp = (v.response && typeof v.response === 'object' ? v.response : {}) as Record<string, unknown>
+    const question = plainText(req.question) || plainText(req.message) || plainText(req.body) || a.question
+    const raisedBy = typeof req.raised_by === 'string' ? req.raised_by : undefined
+    // An MCP approval (the platform's raised_by=mcp, never the run's) keeps
+    // its tool name in mcpd's body (mcpd writes no context): the decision and
+    // the rules need it. No other ask's body is read as context.
+    const body = raisedBy === 'mcp' && plainText(req.question) ? plainText(req.body) : ''
     return {
       input: {
-        question: plainText(req.question) || plainText(req.message) || plainText(req.body) || a.question,
-        context: plainText(req.context),
+        question,
+        context: plainText(req.context) || body,
         choices,
         allowFreeText: req.allow_free_text === true || (req.allow_free_text === undefined && choices.length === 0 && a.rung !== 'approve'),
+        ...(raisedBy && { raisedBy }),
+        ...(raisedBy === 'mcp' && Array.isArray(req.auto_choices) && { autoChoices: choicesOf(req.auto_choices).exact }),
       },
       shown: offered.shown,
       status: typeof v.status === 'string' ? v.status : '',
@@ -410,6 +418,8 @@ async function readChildAsk($: EngineInterface, server: string, a: FleetAsk): Pr
         context: plainText(v.context),
         choices: offered.exact,
         allowFreeText: v.allow_free_text === true,
+        ...(typeof v.raised_by === 'string' && v.raised_by && { raisedBy: v.raised_by }),
+        ...(v.raised_by === 'mcp' && Array.isArray(v.auto_choices) && { autoChoices: choicesOf(v.auto_choices).exact }),
       },
       shown: offered.shown,
       status: typeof v.status === 'string' ? v.status : '',
@@ -457,6 +467,8 @@ async function gather($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk
     context: read.input.context ?? '',
     choices: read.input.choices ?? exactChoices(a),
     allowFreeText: read.input.allowFreeText ?? (a.choices.length === 0 && a.rung !== 'approve'),
+    ...(read.input.raisedBy && { raisedBy: read.input.raisedBy }),
+    ...(read.input.autoChoices && { autoChoices: read.input.autoChoices }),
     repos: [...new Set(prs.map(p => p.repo))],
     prs: prs.filter(p => p.repo && p.number > 0).map(p => `${p.repo}#${p.number}${p.state ? ` (${p.state})` : ''}`),
     knownRepos: knownRepos(c, cell),

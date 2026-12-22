@@ -9,7 +9,10 @@ export type Mode = (typeof MODES)[number]
 export const ANSWER_KINDS = ['pick_approach', 'proceed', 'rerun_check', 'resume', 'approve_plan', 'approve_merge'] as const
 // The fixed never-auto list: no rule, mode or decision answers these.
 export const NEVER_AUTO = ['takeover', 'access', 'deploy', 'release', 'delete'] as const
-export const KINDS = [...ANSWER_KINDS, ...NEVER_AUTO, 'other'] as const
+// An MCP server asking approval for one tool call (autopilot-mcp.ts): no mode
+// answers it; only a rule that names it, with a one-time allow or a deny.
+export const MCP_APPROVAL = 'mcp_approval'
+export const KINDS = [...ANSWER_KINDS, MCP_APPROVAL, ...NEVER_AUTO, 'other'] as const
 export type Kind = (typeof KINDS)[number]
 
 export const KIND_WORDS: Record<Kind, string> = {
@@ -19,6 +22,7 @@ export const KIND_WORDS: Record<Kind, string> = {
   resume: 'resuming or continuing paused work',
   approve_plan: 'approving a brief, plan or spec',
   approve_merge: 'approving a merge',
+  mcp_approval: 'an MCP server asking approval for one tool call (once or deny, never always)',
   takeover: 'a person taking over a run or its workspace',
   access: 'granting access, permissions or credentials',
   deploy: 'deploying to staging or production',
@@ -42,6 +46,10 @@ export type Rule = {
   // Words the question must mention (any one, case-insensitive), in the
   // run's title, question, context or choices.
   mentions?: string[]
+  // MCP approvals only (kinds mcp_approval): the MCP servers, by the name the
+  // manifest gives them, and the tools the approval may be for.
+  mcps?: string[]
+  tools?: string[]
   // How to answer (answer rules), in the person's words.
   guidance?: string
   // A fixed answer: one of the ask's choices, matched exactly.

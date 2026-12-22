@@ -110,7 +110,7 @@ a network error". Turn it into a structured rule:
 - `id`: short, lowercase, dashes (`billing-ask-me`).
 - `action`: `protect` (always the person) or `answer` (Autopilot may answer).
 - Scope, any of: `kinds` (`pick_approach`, `proceed`, `rerun_check`, `resume`, `approve_plan`,
-  `approve_merge`, `other`), `deputies`, `repos` (`owner/repo`), `components` (names of the
+  `approve_merge`, `mcp_approval`, `other`), `deputies`, `repos` (`owner/repo`), `components` (names of the
   policy's components), `mentions` (words the question, its context, choices or the run's
   title contain; any one, ignoring case). "Anything mentioning billing, ask me" is
   `{ action: protect, mentions: [billing] }`: such a protect rule is matched in code as well,
@@ -118,6 +118,52 @@ a network error". Turn it into a structured rule:
 - For an answer rule: `guidance` (how to answer, in their words) or a fixed `answer` (one of
   the ask's choices, exactly).
 - `says`: their own words, as they said them.
+
+### MCP approvals
+
+When a remote MCP server (Gmail, Drive, ...) asks to approve one tool call, the platform marks
+the ask `raised_by: mcp`, its question says "An MCP server asks for your approval: <mcp>" and
+it names the tool. Autopilot never answers one unless an answer rule names it: no mode does,
+and an answer rule without `mcp_approval` in its `kinds` never reaches it. Code checks this
+before the model is called. An ask that only reads like one, without the platform's mark (a
+run can write those words), always goes to the person. "Allow Gmail to search threads, once
+each time" is:
+
+```yaml
+- id: gmail-search-once
+  action: answer
+  kinds: [mcp_approval]
+  mcps: [gmail-mcp]          # optional: the MCP names, exactly as the manifest names them
+  tools: [search_threads]    # optional: the tool names
+  guidance: Allow once.
+```
+
+- An answer rule for `mcp_approval` covers only `mcp_approval`. `mcps` and `tools` need it. It
+  cannot use `mentions` or `components` (code cannot check them for an answer); scope it with
+  `deputies`, `repos`, `mcps` and `tools`.
+- Without `mcps` it covers every MCP server; without `tools`, every tool of those servers. Say
+  so when you read the rule back, and recommend naming both.
+- Autopilot only ever sends a choice that is exactly "Allow once" (or `ALLOW_ONCE`), or exactly
+  "Don't allow", "Do not allow", "Deny", `DENY_ONCE` or "Decline". Every other choice, such as
+  "Always allow this tool" or "Allow and don't ask", is never sent, and a fixed `answer` that is
+  not one of those is refused. Without an exact "Allow once", Autopilot can only deny or notify. It
+  also needs Marshal to have verified the choice: mcpd lists in the ask (`auto_choices`) the
+  choices whose value the server acts on is a one-time allow or deny, and Autopilot sends only
+  those. An ask without that list (an older Marshal) goes to the person.
+- MCP and tool names must be letters, digits, `_ . : -`, at most 120 characters; any other
+  name matches no rule.
+- In a space (answering its children's asks) the tool name is not shown, so an answer rule with
+  `tools` does not match there and the ask goes to the person. A protect rule does the opposite: an
+  MCP or tool name the ask does not show, an unknown deputy, or a run with no known repository
+  yet counts as the one it protects.
+- A protect rule reaches MCP approvals when its `kinds` include `mcp_approval` **or it has no
+  `kinds`** (any question), and its `deputies`, `repos`, `mentions`, `components`, `mcps` and
+  `tools` (when set) hold, all checked in code (a component counts as touched when the PR files
+  cannot be read): "anything from the shipper deputy, ask me" keeps the shipper's MCP approvals with
+  the person too. `{ action: protect, kinds: [mcp_approval], mcps: [drive-mcp] }` keeps one
+  server's approvals with the person even when a broader answer rule exists.
+- MCP approval rules live in the standing policy only: a train rule (`autopilot_train`) that
+  names `mcp_approval` is refused.
 
 A component the rule names must exist first: `autopilot_rules` with `op: add_component` and
 `component: { name, repo, paths }`, read back and confirmed like a rule.

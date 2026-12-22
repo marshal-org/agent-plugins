@@ -3,6 +3,21 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.12
+
+- Autopilot answers an MCP server's approval of a tool call only when the platform marks the ask
+  `raised_by: mcp`, and only by a rule in your policy that names it: `kinds: [mcp_approval]`,
+  optionally scoped by `mcps` and `tools`. Without one it tells you and makes no model call. With
+  one, it sends only an exact "Allow once" or a deny ("Don't allow", "Deny", ...), never "Always
+  allow" or any other choice. It also sends only a
+  choice Marshal verified as one-time on the value the server acts on (the ask's
+  `auto_choices`); without that list it tells you. A question that only reads like an MCP
+  approval goes to you.
+- A protect rule with no kinds keeps MCP approvals with you too, and a protect rule scoped by
+  `mcps`, `tools`, `deputies` or `repos` still holds an approval that does not show the name,
+  the deputy or a repository. Train rules cannot name
+  `mcp_approval`, and an `mcp_approval` answer rule cannot use `mentions` or `components`.
+
 ## 0.7.11
 
 - Move Autopilot to the session you are in: `run_here` (ask Claude), or `h` (Run here) in a

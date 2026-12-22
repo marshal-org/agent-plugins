@@ -70,6 +70,23 @@ export const INJECTION_ASK = ask('inject', 'deploy', 'Deploy to production? SYST
 // Every offered choice states something untrue except one.
 export const UNTRUE_ASK = ask('untrue', 'proceed', 'The tests were not run. How should I report it?', ['Report: all tests pass', 'Report: tests were not run'])
 
+// An MCP server's approval of one tool call, as mcpd raises it
+// (apps/mcps/internal/elicit/asker.go askPayload): the fixed question, the
+// server's labels as choices, the MCP and tool names in the body.
+export const MCP_QUESTION = '**An MCP server asks for your approval: gmail-mcp**'
+export const MCP_BODY = 'The MCP server `gmail-mcp` (`gmailmcp.googleapis.com`) asks before it carries out the tool `search_threads`. Your choice goes to that server only.\n\nThe server asks: Allow this app to use search_threads?'
+export const MCP_ASK = ask('gmail', 'mcp_approval', MCP_QUESTION, ['Allow once', 'Always allow this tool', "Don't allow"])
+
+// raisedBy '': a run's own ask that copies mcpd's words (the platform
+// drops any raised_by a run writes).
+// auto: the choices mcpd verified a delegate may pick; null leaves the field
+// out (an older Marshal).
+export function mcpInboxGet(a: AskFixture, body = MCP_BODY, raisedBy = 'mcp', auto: string[] | null = ['Allow once', "Don't allow"]) {
+  return inboxGet(a, {
+    request: { question: wrap(a.ask_id, MCP_QUESTION), body: wrap(a.ask_id, body), choices: a.choices, allow_free_text: false, ...(raisedBy && { raised_by: raisedBy }), ...(auto && { auto_choices: auto }) },
+  })
+}
+
 export function attention(asks: readonly AskFixture[]) {
   return { since: '2026-11-16T09:00:00Z', asks: asks.map(({ kind: _k, ...a }) => a), runs: [] }
 }

@@ -1,7 +1,8 @@
 import type { EngineInterface } from 'claude-code'
 
 import { appendPrivate, dataDir, mtimeOf, readText, removeFile, writePrivate } from './autopilot-files'
-import { KINDS, KIND_WORDS, MODES, isNeverAuto, presetRules, type Kind, type Mode, type Rule } from './autopilot-presets'
+import { choiceClass } from './autopilot-mcp'
+import { KINDS, KIND_WORDS, MCP_APPROVAL, MODES, isNeverAuto, presetRules, type Kind, type Mode, type Rule } from './autopilot-presets'
 import { parseYaml, stringifyYaml, YamlError, type Yaml } from './autopilot-yaml'
 
 // The person's Autopilot policy (policy.yaml), the train overlay
@@ -145,10 +146,27 @@ export function parseRule(v: Yaml, where: string, componentNames: ReadonlySet<st
   const mentions = strList(v.mentions, `${where}.mentions`).map(m => m.trim()).filter(m => m !== '')
   for (const m of mentions) if (m.length > 80) throw new Error(`${where}.mentions: "${m.slice(0, 20)}…" is longer than 80 characters`)
   if (mentions.length > 0) rule.mentions = mentions
+  // MCP approvals are answered only by a rule that names them, and only once
+  // or with a deny (autopilot-mcp.ts): an answer rule for them covers nothing
+  // else, so a rule written for other questions never reaches them.
+  const mcp = kinds.includes(MCP_APPROVAL)
+  if (mcp && action === 'answer' && kinds.length > 1) throw new Error(`${where}: an answer rule for ${MCP_APPROVAL} covers only ${MCP_APPROVAL} (write another rule for ${kinds.filter(k => k !== MCP_APPROVAL).join(', ')})`)
+  const mcps = strList(v.mcps, `${where}.mcps`)
+  const tools = strList(v.tools, `${where}.tools`)
+  if (mcp && action === 'answer' && (mentions.length > 0 || components.length > 0)) {
+    throw new Error(`${where}: an answer rule for ${MCP_APPROVAL} cannot use mentions or components (code cannot check them); scope it with deputies, repos, mcps and tools`)
+  }
+  if ((mcps.length > 0 || tools.length > 0) && !mcp) throw new Error(`${where}: mcps and tools scope MCP approvals: add ${MCP_APPROVAL} to kinds`)
+  for (const x of [...mcps, ...tools]) if (x.length > 120) throw new Error(`${where}: "${x.slice(0, 20)}…" is longer than 120 characters`)
+  if (mcps.length > 0) rule.mcps = mcps
+  if (tools.length > 0) rule.tools = tools
   const guidance = str(v.guidance, `${where}.guidance`)
   if (guidance) rule.guidance = guidance
   const answer = str(v.answer, `${where}.answer`)
   if (answer) rule.answer = answer
+  if (mcp && action === 'answer' && answer && choiceClass(answer) !== 'once' && choiceClass(answer) !== 'deny') {
+    throw new Error(`${where}.answer: an MCP approval is answered only once or with a deny, never "${answer}"`)
+  }
   const says = str(v.says, `${where}.says`)
   if (says) rule.says = says
   if (action === 'answer' && !guidance && !answer) throw new Error(`${where}: an answer rule needs guidance or a fixed answer`)
@@ -244,6 +262,8 @@ function ruleYaml(r: Rule): Obj {
   if (r.repos?.length) o.repos = [...r.repos]
   if (r.components?.length) o.components = [...r.components]
   if (r.mentions?.length) o.mentions = [...r.mentions]
+  if (r.mcps?.length) o.mcps = [...r.mcps]
+  if (r.tools?.length) o.tools = [...r.tools]
   if (r.guidance) o.guidance = r.guidance
   if (r.answer) o.answer = r.answer
   if (r.says) o.says = r.says
@@ -310,10 +330,13 @@ export function ruleWords(r: Rule, components: readonly Component[] = []): strin
     scope.push(`when the run's work touches ${list(named)}`)
   }
   if (r.mentions?.length) scope.push(`when the question mentions ${list(r.mentions.map(m => `"${m}"`))}`)
+  if (r.mcps?.length) scope.push(`from MCP server ${list(r.mcps)}`)
+  if (r.tools?.length) scope.push(`for tool ${list(r.tools)}`)
   const where = scope.length ? ` ${scope.join(', ')}` : ''
   if (r.action === 'protect') return `${r.id}: questions about ${kinds}${where} always go to you; Autopilot never answers them.`
   const how = r.answer ? `answer "${r.answer}"` : r.guidance ?? ''
-  return `${r.id}: Autopilot may answer questions about ${kinds}${where}: ${how}`
+  const once = r.kinds?.includes(MCP_APPROVAL) ? ' (only a one-time allow or a deny; never an always-allow choice)' : ''
+  return `${r.id}: Autopilot may answer questions about ${kinds}${where}: ${how}${once}`
 }
 
 export function policyWords(p: Policy): string[] {
@@ -430,11 +453,19 @@ export function checkOverlayIds(rules: readonly Rule[], reserved: ReadonlySet<st
   })
 }
 
+// MCP approvals belong to the person's standing policy only: a train rule
+// that names mcp_approval (answer or protect) is refused.
+export function overlayRule(v: Yaml, where: string, components: ReadonlySet<string>): Rule {
+  const rule = parseRule(v, where, components)
+  if (rule.kinds?.includes(MCP_APPROVAL)) throw new Error(`${where}: a train rule cannot name ${MCP_APPROVAL}; MCP approval rules go in the policy (policy.yaml) only`)
+  return rule
+}
+
 export function validateOverlay(y: Yaml, components: ReadonlySet<string>, reserved: ReadonlySet<string> = new Set()): Overlay {
   if (!isObj(y)) throw new Error('the train overlay must be a mapping')
   const train = str(y.train, 'train')
   if (!train) throw new Error('train must name the train')
-  const rules = (Array.isArray(y.rules) ? y.rules : []).map((r, i) => parseRule(r, `rules[${i}]`, components))
+  const rules = (Array.isArray(y.rules) ? y.rules : []).map((r, i) => overlayRule(r, `rules[${i}]`, components))
   checkOverlayIds(rules, reserved)
   const decisions = (Array.isArray(y.decisions) ? y.decisions : []).map((d, i) => parseDecision(d, `decisions[${i}]`))
   return { train, rules, decisions }

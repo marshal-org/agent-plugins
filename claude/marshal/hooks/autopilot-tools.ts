@@ -10,6 +10,7 @@ import {
   reservedIds,
   loadPolicy,
   newPolicy,
+  overlayRule,
   parseRule,
   policyWords,
   readDecisions,
@@ -72,12 +73,12 @@ export const TOOL_SPECS = [
   {
     name: 'autopilot_rules',
     description:
-      "Marshal Autopilot rules and components. op list | add | remove | add_component | remove_component. add takes a structured rule (id, action answer|protect, kinds, deputies, repos, components, mentions: words the question must mention, guidance or answer, says: the person's own words). confirm false returns the rule read back in plain words and saves nothing.",
+      "Marshal Autopilot rules and components. op list | add | remove | add_component | remove_component. add takes a structured rule (id, action answer|protect, kinds, deputies, repos, components, mentions: words the question must mention, mcps and tools: MCP names and tool names for an mcp_approval rule, guidance or answer, says: the person's own words). confirm false returns the rule read back in plain words and saves nothing.",
     inputSchema: {
       ...obj,
       properties: {
         op: { type: 'string', enum: ['list', 'add', 'remove', 'add_component', 'remove_component'] },
-        rule: { ...obj, description: '{ id, action, kinds?, deputies?, repos?, components?, mentions?, guidance?, answer?, says? }' },
+        rule: { ...obj, description: '{ id, action, kinds?, deputies?, repos?, components?, mentions?, mcps?, tools?, guidance?, answer?, says? }' },
         component: { ...obj, description: '{ name, repo?, paths: [globs], says? }' },
         id: { type: 'string', description: 'rule id or component name to remove' },
         confirm: { type: 'boolean' },
@@ -305,7 +306,7 @@ export async function runTool($: EngineInterface, name: string, args: Args, env:
       if (!base.train) return { saved: false, error: op === 'start' ? 'start needs train: a name for the train' : 'no train overlay: start one first' }
       let next: Overlay
       try {
-        const rules = (Array.isArray(args.rules) ? args.rules : []).map((r, i) => parseRule(toYaml(r), `rules[${i}]`, names))
+        const rules = (Array.isArray(args.rules) ? args.rules : []).map((r, i) => overlayRule(toYaml(r), `rules[${i}]`, names))
         checkOverlayIds(rules, reservedIds(cur.policy))
         const decisions = (Array.isArray(args.decisions) ? args.decisions : []).map(d => {
           const x = (d && typeof d === 'object' ? d : {}) as Args
