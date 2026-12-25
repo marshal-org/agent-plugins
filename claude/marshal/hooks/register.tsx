@@ -8,7 +8,7 @@ import { terminalLinks } from './links'
 import { renderAskBand, renderFleet } from './fleet'
 import { fleetRuns } from './fleet-poll'
 import { renderInspector, renderSpaceBand } from './space'
-import { mod, poll } from './state'
+import { mod, poll, retry } from './state'
 import { LATEST_EVERY_MS, readCurrent, readLatest } from './version'
 
 // A terminal Claude Code draws no links in gets no Link: see links.ts.
@@ -100,7 +100,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'marshal-space' }, async $ => {
     if (!mod.inSpace) return { text: NOT_IN_SPACE }
     const opened = await $.ui.open({ id: INSPECT_PANE, title: 'Marshal space' })
-    void poll($)
+    void retry($)
     return { text: opened.isPlaced ? 'Marshal space inspector opened.' : `The inspector is waiting: ${opened.reason}` }
   })
 

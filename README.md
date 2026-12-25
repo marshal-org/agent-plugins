@@ -107,6 +107,9 @@ it). It reads the space through the Marshal MCP that the `marshal-orchestration`
 into the agent (server name `marshal-orchestration`), using its read-only `inspect_self`
 capability: `space: "self"`, `space_id: "self"` and `run_id: "self"` resolve server side to the
 credential's own space and run. The capability is on by default (marshal-orchestration 1.0.6); a stack that lists its own tools without it turns it off.
+Without it the inspector reads nothing and says so. A read the server refuses is not sent again until
+you run `/marshal-space`, press Refresh or a tab, or the server's tool list changes. A read that
+fails for another reason is retried after a gap that doubles, up to 10 minutes.
 
 `/marshal-fleet` works in a space too: it reads runs through the same `marshal-orchestration`
 server, with what that server's credential may see. It is read only after you open it, and it

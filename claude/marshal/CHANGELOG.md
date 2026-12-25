@@ -3,6 +3,16 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.13
+
+- In a space without the `inspect_self` capability, the inspector no longer asks the Marshal server
+  for the space's own record every 20 seconds. It reads nothing and the pane says the self scope is
+  needed. Each of those refused calls was a row in the organization's audit log.
+- A read the server refuses is not sent again until you run `/marshal-space`, press Refresh or a
+  tab, or the server's tool list changes.
+- A read that fails for another reason, such as the network, is retried after a gap that doubles,
+  up to 10 minutes.
+
 ## 0.7.12
 
 - Autopilot answers an MCP server's approval of a tool call only when the platform marks the ask

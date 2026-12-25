@@ -5,7 +5,7 @@ import type { InspectorLine } from '../types'
 import { EMPTY_INSPECTOR, type Kit } from './atoms'
 import { age, cut } from './fleet-model'
 import { pendingCount, TABS, tabSpec, type TabId } from './space-model'
-import { poll } from './state'
+import { retry } from './state'
 import { pluginVersion } from './version-view'
 
 const inspectorAtom = atom({ plugin: 'marshal', key: 'inspector' } as const, EMPTY_INSPECTOR, { shape: 'inspector-1' })
@@ -13,7 +13,7 @@ const tabAtom = atom({ plugin: 'marshal', key: 'tab' } as const, 'overview')
 
 export async function chooseTab($: EngineInterface, id: TabId): Promise<void> {
   await update($, tabAtom, () => id)
-  await poll($)
+  await retry($)
 }
 
 const TONE: Record<InspectorLine['tone'], { glyph: string; color: string | undefined; isDim: boolean }> = {
@@ -113,7 +113,7 @@ export async function renderInspector($: EngineInterface, kit: Kit, width: numbe
             {spaceState !== '' && <Text color={stateColor(spaceState)}>● {spaceState}</Text>}
             {pluginVersion(kit)}
           </Box>
-          <Button key="refresh" label="↻ Refresh" plain hotkey="r" dimColor onPress={() => poll($)} />
+          <Button key="refresh" label="↻ Refresh" plain hotkey="r" dimColor onPress={() => retry($)} />
         </Box>
         <Box flexDirection="row" gap={3}>
           <Text color={pending > 0 ? 'warning' : undefined} dimColor={pending === 0} bold={pending > 0}>

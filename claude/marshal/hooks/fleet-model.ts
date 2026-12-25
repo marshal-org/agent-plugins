@@ -8,6 +8,10 @@ export const ACTIVE_STATES = ['pending', 'running', 'awaiting_human', 'engaged']
 const RECENT_STATES = new Set(['succeeded', 'canceled'])
 const RECENT_MAX = 5
 
+// The server answered the call with an error, as opposed to a call that got
+// no answer at all.
+export class ToolError extends Error {}
+
 // The text of an MCP tool result, parsed as JSON. Marshal tools answer one
 // text block of JSON; structuredContent is preferred when a tool declares it.
 export function resultJson(result: { content: readonly unknown[]; isError: boolean; structuredContent?: unknown }): unknown {
@@ -15,7 +19,7 @@ export function resultJson(result: { content: readonly unknown[]; isError: boole
   const text = result.content
     .map(b => (b && typeof b === 'object' && (b as { type?: string }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : ''))
     .join('')
-  if (result.isError) throw new Error(firstLine(text) || 'the tool reported an error')
+  if (result.isError) throw new ToolError(firstLine(text) || 'the tool reported an error')
   try {
     return JSON.parse(text)
   } catch {

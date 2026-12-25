@@ -44,6 +44,11 @@ export type Cell = {
   hasStop?: boolean
   hasUsage?: boolean
   hasChildAsks?: boolean
+  // inspect_self is on: only it lists spaces_audit (spaces_get is also a
+  // tool for child spaces).
+  hasSelf?: boolean
+  // The server's tool names when the cell was built.
+  listing?: string
 }
 
 // The servers whose asks are answered through children_ask_answer.

@@ -27,7 +27,10 @@ function world(on: On, opts: { inSpace: boolean; mcp: (c: Call) => unknown | Pro
   on('tool.list', () => ({ value: (opts.tools ?? TOOLS).map(name => ({ name, description: '', mcp: name.startsWith('mcp__') })) }))
   on('mcp.call', async (_, e) => {
     calls.push(e)
-    return { value: (await opts.mcp(e)) as never }
+    const answer = await opts.mcp(e)
+    // { deny } is a call that never got an answer: the network, a lost server.
+    if (answer && typeof answer === 'object' && 'deny' in answer) return answer as { deny: string }
+    return { value: answer as never }
   })
   on('fs.stat', () => (opts.inSpace ? { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' }))
   // A terminal Claude Code draws links in, unless a test says otherwise.
@@ -234,6 +237,17 @@ test('not connected yet: the pane points to the install command', async ($, on) 
   await ui.unmount()
 })
 
+// A space's marshal-orchestration with the self scope: only that scope lists spaces_audit.
+const SPACE_TOOLS = ['Bash', 'mcp__marshal-orchestration__runs_get', 'mcp__marshal-orchestration__runs_list', 'mcp__marshal-orchestration__spaces_get', 'mcp__marshal-orchestration__spaces_audit']
+
+const refusedWith = (why: string) => ({ content: [{ type: 'text', text: why }], isError: true })
+const selfCalls = (calls: Call[], tool?: string) => calls.filter(c => (c.args.space === 'self' || c.args.space_id === 'self' || c.args.run_id === 'self') && (tool === undefined || c.tool === tool)).length
+const MARSHAL_SPACE = { command: 'marshal-space', args: '' } as const
+const TEN_MINUTES = 10 * 60_000
+
+// The one tool that says a space has the self scope.
+const SELF_SCOPE = 'mcp__marshal-example__spaces_audit'
+
 function spaceMcp(c: Call): unknown {
   if (c.args.space !== 'self' && c.args.space_id !== 'self' && c.args.run_id !== 'self') return { content: [{ type: 'text', text: 'expected self' }], isError: true }
   switch (c.tool) {
@@ -248,7 +262,7 @@ function spaceMcp(c: Call): unknown {
 }
 
 test('inside a space the inspector reads its own space, read only', async ($, on) => {
-  const w = world(on, { inSpace: true, mcp: spaceMcp })
+  const w = world(on, { inSpace: true, tools: SPACE_TOOLS, mcp: spaceMcp })
   await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
   await w.clock.advance(3500)
   expect(w.status.at(-1)).toBe('checkout-fix · running · ◆ 1 request pending')
@@ -273,12 +287,117 @@ test('inside a space without the self scope the inspector says why', async ($, o
   await ui.unmount()
 })
 
+test('inside a space without the self scope nothing reads self, pane closed or open', async ($, on) => {
+  // get and get_space list runs_get and spaces_get without inspect_self.
+  const tools = SPACE_TOOLS.filter(t => !t.endsWith('spaces_audit'))
+  const w = world(on, { inSpace: true, tools, mcp: () => refusedWith('space "self" not found') })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(TEN_MINUTES)
+  expect(selfCalls(w.calls)).toBe(0)
+
+  await $.command.run(MARSHAL_SPACE as Parameters<typeof $.command.run>[0])
+  const ui = await $.ui.mount({ ...SPACE, surface: 'terminal' })
+  await w.clock.advance(TEN_MINUTES)
+  expect(selfCalls(w.calls)).toBe(0)
+  expect(await ui.find({ type: 'Text', text: /self scope/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a refused read is not sent again until the person opens the pane', async ($, on) => {
+  const w = world(on, { inSpace: true, tools: SPACE_TOOLS, mcp: () => refusedWith('space "self" not found') })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(TEN_MINUTES)
+  // The overview and the requests, once each.
+  expect(selfCalls(w.calls)).toBe(2)
+
+  await $.command.run(MARSHAL_SPACE as Parameters<typeof $.command.run>[0])
+  await w.clock.advance(TEN_MINUTES)
+  expect(selfCalls(w.calls)).toBe(4)
+})
+
+test('one refused read stops alone; the others go on', async ($, on) => {
+  // A team-owned deputy has no person: spaces_get answers, the rest refuse.
+  const why = 'refused: this run belongs to a team or org deputy with no person, so it cannot read its own space here'
+  const w = world(on, { inSpace: true, tools: SPACE_TOOLS, mcp: c => (c.tool === 'spaces_get' ? spaceMcp(c) : refusedWith(why)) })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(TEN_MINUTES)
+  expect(selfCalls(w.calls, 'spaces_requests_list')).toBe(1)
+  expect(selfCalls(w.calls, 'spaces_get')).toBeGreaterThan(20)
+  expect(w.status.at(-1)).toBe('checkout-fix · running')
+})
+
+test('a changed tool list reads the server again', async ($, on) => {
+  const tools = [...SPACE_TOOLS]
+  let refuses = true
+  const w = world(on, { inSpace: true, tools, mcp: c => (refuses ? refusedWith('space "self" not found') : spaceMcp(c)) })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(TEN_MINUTES)
+  refuses = false
+  tools.push('mcp__marshal-orchestration__spaces_ports')
+  await w.clock.advance(20_000)
+  expect(w.status.at(-1)).toBe('checkout-fix · running · ◆ 1 request pending')
+})
+
+test('a read that fails on the network is retried with a growing gap', async ($, on) => {
+  let down = true
+  const w = world(on, { inSpace: true, tools: SPACE_TOOLS, mcp: c => (down ? { deny: 'fetch failed: ECONNRESET' } : spaceMcp(c)) })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(TEN_MINUTES)
+  // 30 polls in ten minutes; the gap doubles, so only a few of them read.
+  expect(selfCalls(w.calls, 'spaces_get')).toBeGreaterThan(3)
+  expect(selfCalls(w.calls, 'spaces_get')).toBeLessThan(7)
+  const ui = await $.ui.mount({ ...SPACE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /ECONNRESET.*Retrying/s })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /self scope/ })).toBeUndefined()
+
+  // Back up: the next due retry reads it, then every poll again (at most 10 minutes later).
+  down = false
+  await w.clock.advance(TEN_MINUTES)
+  expect(w.status.at(-1)).toBe('checkout-fix · running · ◆ 1 request pending')
+  const before = selfCalls(w.calls, 'spaces_get')
+  await w.clock.advance(TEN_MINUTES)
+  expect(selfCalls(w.calls, 'spaces_get') - before).toBeGreaterThan(20)
+  await ui.unmount()
+})
+
+test('a lookup that failed once is not taken for a refusal', async ($, on) => {
+  // The server words any failed space lookup as not found, a database error included.
+  let fails = true
+  const w = world(on, {
+    inSpace: true,
+    tools: SPACE_TOOLS,
+    mcp: c => {
+      if (c.tool !== 'spaces_requests_list' || !fails) return spaceMcp(c)
+      fails = false
+      return refusedWith('not found: space not found')
+    },
+  })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(60_000)
+  expect(w.status.at(-1)).toBe('checkout-fix · running · ◆ 1 request pending')
+})
+
+test('a disconnect does not move the inspector to another Marshal server', async ($, on) => {
+  const other = ['mcp__other__runs_get', 'mcp__other__spaces_get', 'mcp__other__spaces_audit']
+  const tools = [...SPACE_TOOLS, ...other]
+  const w = world(on, { inSpace: true, tools, mcp: spaceMcp })
+  await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(3500)
+  tools.splice(0, tools.length, 'Bash', ...other)
+  await w.clock.advance(60_000)
+  tools.splice(0, tools.length, ...SPACE_TOOLS, ...other)
+  await w.clock.advance(TEN_MINUTES)
+  expect(w.calls.filter(c => c.server !== 'marshal-orchestration')).toHaveLength(0)
+  expect(w.status.at(-1)).toBe('checkout-fix · running · ◆ 1 request pending')
+})
+
 test('a tab pressed while a read runs is read right after it', async ($, on) => {
   let release = () => {}
   const gate = new Promise<void>(r => (release = r))
   let held = false
   const w = world(on, {
     inSpace: true,
+    tools: SPACE_TOOLS,
     mcp: async c => {
       if (c.tool === 'spaces_get' && !held) {
         held = true
@@ -317,6 +436,7 @@ test('the band above the prompt shows the open ask and answers it', async ($, on
 test('the cost tab draws a bar per source', async ($, on) => {
   const w = world(on, {
     inSpace: true,
+    tools: [...TOOLS, SELF_SCOPE],
     mcp: c =>
       c.tool === 'runs_usage'
         ? text({ total_est_cost_usd: 3, by_source: [{ source: 'claude', est_cost_usd: 2 }, { source: 'compute', est_cost_usd: 1 }] })
@@ -334,7 +454,7 @@ test('the cost tab draws a bar per source', async ($, on) => {
 test('a space with no run reads its cost through spaces_usage', async ($, on) => {
   const w = world(on, {
     inSpace: true,
-    tools: [...TOOLS, 'mcp__marshal-example__spaces_usage', 'mcp__marshal-example__spaces_changes'],
+    tools: [...TOOLS, SELF_SCOPE, 'mcp__marshal-example__spaces_usage', 'mcp__marshal-example__spaces_changes'],
     mcp: c =>
       c.tool === 'spaces_usage'
         ? text({ combined_est_cost_usd: 0.1475, llm_cost: { available: true, total_est_cost_usd: 0.1475, by_source: [], conversations: [] } })
@@ -388,6 +508,7 @@ test('an audit answer over the Claude Code token limit is read from the file it 
   const note = `Error: result (61,820 characters across 1 line) exceeds maximum allowed tokens. Output has been saved to ${saved}.\nFormat: Plain text\n`
   const w = world(on, {
     inSpace: true,
+    tools: [...TOOLS, SELF_SCOPE],
     mcp: c => (c.tool === 'spaces_audit' ? { content: [{ type: 'text', text: note }], isError: false } : spaceMcp(c)),
     files: { [saved]: JSON.stringify([{ action: 'network.request', status: 'denied', resource_type: 'host', resource_id: 'big.example', created_at: '2026-11-16T09:00:00Z' }]) },
   })
@@ -410,8 +531,7 @@ test('on a laptop /marshal-space says it works only inside a space', async ($, o
 
 test('inside a space /marshal-fleet lists the runs this space launched', async ($, on) => {
   // A space's marshal-orchestration: run tools, but no runs_attention or inbox_answer.
-  const tools = ['Bash', 'mcp__marshal-orchestration__runs_get', 'mcp__marshal-orchestration__runs_list', 'mcp__marshal-orchestration__spaces_get']
-  const w = world(on, { inSpace: true, tools, mcp: c => (c.tool === 'runs_list' ? fleetMcp(c) : spaceMcp(c)) })
+  const w = world(on, { inSpace: true, tools: SPACE_TOOLS, mcp: c => (c.tool === 'runs_list' ? fleetMcp(c) : spaceMcp(c)) })
   await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
   await w.clock.advance(3500)
   // Not read until opened: the inspector's reads only.
@@ -431,7 +551,7 @@ test('inside a space /marshal-fleet lists the runs this space launched', async (
 
 test('inside a space the plugin never reads its own server, only the space one', async ($, on) => {
   // The plugin's own server listed first (signed in through the default url).
-  const tools = ['mcp__plugin_marshal_marshal__runs_get', 'mcp__plugin_marshal_marshal__runs_attention', 'mcp__marshal-orchestration__runs_get', 'mcp__marshal-orchestration__spaces_get']
+  const tools = ['mcp__plugin_marshal_marshal__runs_get', 'mcp__plugin_marshal_marshal__runs_attention', 'mcp__marshal-orchestration__runs_get', 'mcp__marshal-orchestration__spaces_get', 'mcp__marshal-orchestration__spaces_audit']
   const w = world(on, { inSpace: true, tools, mcp: spaceMcp })
   await $.session.start({ cwd: '/home/agent', surface: 'terminal', isInteractive: true })
   await w.clock.advance(3500)

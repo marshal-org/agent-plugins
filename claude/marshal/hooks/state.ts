@@ -4,7 +4,7 @@ import { loadPolicy } from './autopilot-policy'
 import { marshalServers, OWN_SERVER, pickServer, readConfig, toolSpelling, toolsOf, type Config } from './config'
 import { serverUrl, webBase } from './fleet-model'
 import { pollFleet, type Cell } from './fleet-poll'
-import { pollInspector } from './space-poll'
+import { pollInspector, releaseHeld, showNoSelfScope } from './space-poll'
 
 // Module state: rebuilt on every load, which is right (a reload drops the
 // timers too). What the panes draw lives in $.state.
@@ -23,6 +23,8 @@ export const mod = {
   // A poll asked for while one runs (a tab change, an answer): run once more
   // after it, so the new tab is read instead of staying on "Reading...".
   pollAgain: false,
+  // The person asked to read again: the next poll sends refused reads too.
+  retry: false,
   cwd: '',
   // Whether Claude Code draws links in this terminal (links.ts).
   links: true,
@@ -54,6 +56,8 @@ export async function findCell($: EngineInterface): Promise<Cell | undefined> {
 
 type Listed = Awaited<ReturnType<EngineInterface['tool']['list']>>
 
+const listingOf = (server: string, names: readonly string[]) => [...toolsOf(server, names)].sort().join(' ')
+
 // One server's cell: its web address and which tools it has.
 async function cellFor($: EngineInterface, server: string, listed: Listed): Promise<Cell> {
   const names = listed.map(t => t.name)
@@ -84,6 +88,8 @@ async function cellFor($: EngineInterface, server: string, listed: Listed): Prom
     hasAttention: tools.has('runs_attention'),
     hasQueue: tools.has('runs_cancel_queued'),
     hasSpaceReads: tools.has('spaces_usage') && tools.has('spaces_changes'),
+    hasSelf: tools.has('spaces_audit'),
+    listing: listingOf(server, names),
     hasVia: answerTool !== undefined && VIA_LISTED.test(answerTool.description),
     hasInboxGet: tools.has('inbox_get'),
     hasDeputyQueue: tools.has('deputies_queue'),
@@ -120,6 +126,22 @@ async function otherCells($: EngineInterface): Promise<Cell[]> {
   return mod.others
 }
 
+// In a space the server's tools can change (reconnected with a new config, or
+// gone and back): build its cell again and read again. A server that is gone
+// is waited for, never swapped for another one.
+async function followListing($: EngineInterface): Promise<void> {
+  const cell = mod.cell!
+  const listed = await $.tool.list()
+  const listing = listingOf(cell.server, listed.map(t => t.name))
+  if (listing === cell.listing) return
+  if (!listing) {
+    mod.cell = { ...cell, listing }
+    return
+  }
+  mod.cell = await cellFor($, cell.server, listed)
+  releaseHeld()
+}
+
 export async function poll($: EngineInterface): Promise<void> {
   if (mod.isPolling) {
     mod.pollAgain = true
@@ -130,6 +152,9 @@ export async function poll($: EngineInterface): Promise<void> {
     do {
       mod.pollAgain = false
       try {
+        if (mod.inSpace && mod.cell) await followListing($)
+        if (mod.retry || !mod.cell) releaseHeld()
+        mod.retry = false
         mod.cell = mod.cell ?? (await findCell($))
         if (!mod.cell) {
           $.ui.status(undefined)
@@ -142,7 +167,10 @@ export async function poll($: EngineInterface): Promise<void> {
           // children's asks is read without the pane open too, so Autopilot
           // runs unattended there.
           if (mod.fleetOpened || mod.cell.hasChildAsks) await pollFleet($, [mod.cell], false)
-          if (mod.config.space !== 'off') await pollInspector($, mod.cell.server, mod.cell.hasSpaceReads === true)
+          if (mod.config.space !== 'off') {
+            if (mod.cell.hasSelf) await pollInspector($, mod.cell.server, mod.cell.hasSpaceReads === true, mod.config.pollMs)
+            else await showNoSelfScope($)
+          }
         }
         mod.problem = ''
       } catch (err) {
@@ -153,4 +181,10 @@ export async function poll($: EngineInterface): Promise<void> {
   } finally {
     mod.isPolling = false
   }
+}
+
+// A poll the person asked for (/marshal-space, Refresh, a tab).
+export async function retry($: EngineInterface): Promise<void> {
+  mod.retry = true
+  await poll($)
 }
