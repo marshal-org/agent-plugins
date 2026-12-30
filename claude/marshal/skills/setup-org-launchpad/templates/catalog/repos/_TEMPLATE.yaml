@@ -1,0 +1,33 @@
+# {{ORG}}/<name> — detail for one repo. The index (../repos.yaml) holds only name, class and
+# purpose; everything else lives here, so route-task reads one small file per task.
+# Free text is always a folded block (>) or quoted. Fields listed under `unverified:` were
+# inferred, not read from a doc. A dotted path marks one item: depends_on.shared-lib
+name: api
+slug: "{{ORG}}/api"
+clone: "https://github.com/{{ORG}}/api.git"
+default_branch: main
+visibility: private               # private|public (from org.json)
+class: service                    # product|service|library|infra|deploy|mirror|content-catalog|tooling|docs-site|marketing-site
+purpose: >
+  One plain sentence: what it is and who uses it.
+language: Go
+entry_doc: CLAUDE.md
+docs: docs/specs/                 # AUTHORITATIVE, do not copy here
+how_to:                           # pointers to the repo's own docs, never the commands
+  build: CONTRIBUTING.md#build
+  release: docs/release.md
+ci: "GitHub Actions: tests on PR, release-please on main"
+components:                       # monorepos only
+  apps/api: Control plane
+publishes:
+  - ghcr.io/{{ORG}}/api           # see catalog/artifacts.yaml
+depends_on:
+  - repo: shared-lib
+    what: Go module
+mirror_of:                        # mirrors only: where it is generated from; never edit the mirror
+  repo: monorepo
+  path: apps/plugins
+  workflow: .github/workflows/publish-plugins.yml
+warnings:
+  - "Never point staging at the prod database."
+unverified: [depends_on, warnings]   # inferred, not read from a doc

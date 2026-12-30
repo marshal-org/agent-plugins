@@ -17,8 +17,11 @@ It never copies a doc that lives next to its code.**
 
 Two modes:
 - **build** (default): no launchpad yet. Steps 1–8.
-- **refresh**: a launchpad exists (one this skill built, or one like it). Run Steps 1–3, then diff
-  the findings against its `catalog/` and `skills/README.md` and propose a PR with the changes.
+- **refresh**: a launchpad this skill built exists (it has `catalog/scope.yaml`, or a 0.7.14
+  `exclude_from_scans:` list in `catalog/repos.yaml`, which Step 1 migrates). Run Steps 1–3
+  with its scope file, then diff the findings against its `catalog/` and `skills/README.md` and
+  propose a PR with the changes. An existing start-here repo of another shape is not refreshed:
+  extending it means adding the launchpad layout at its root (placement B), in build mode.
   The generated launchpad carries its own `refresh-launchpad` skill for this, so later refreshes run from
   inside the launchpad.
 
@@ -37,21 +40,32 @@ Settle these before scanning. Ask only what the conversation has not already ans
 - **Access.** `gh auth status` must pass, with read access to the org's private repos. If
   `gh repo list <org>` returns only public repos while the org has private ones, say so: the
   launchpad would be built on a partial view.
-- **Exclusions.** Repos the person wants left out entirely. Pass them as `--exclude a,b`
-  to the scan, so they are never read. An excluded repo is not an existing launchpad, even if
-  it looks like one. Record each one under `out_of_scope` with the reason "excluded by request",
-  **and** under `exclude_from_scans:` in `catalog/repos.yaml`. `refresh-launchpad` passes that
-  list back to the scan (`--exclude-from`), so later refreshes never read those repos either.
-- **Activity window.** Default: repos pushed in the last 12 months, not archived, not forks.
-  For a large org (more than ~60 active repos), ask whether to scope to a team, a topic or a
-  named list. A launchpad for 200 repos is fine, but the first version should cover the repos people
-  actually work in.
+- **Scope: which repos.** Write the answers into a scope file first, `<scratch>/scope.yaml`, from
+  [`templates/catalog/scope.yaml`](templates/catalog/scope.yaml). It ships in the launchpad as
+  `catalog/scope.yaml`, and every later refresh reads it.
+  - `include`: globs, default `"*"` (every repo). An exact name is always in scope, even if it
+    has not been pushed recently.
+  - `exclude`: globs, **each quoted** (`- "*-secrets"`; unquoted, a leading `*` is a YAML
+    alias), for repos that must **never be read**, for example cleartext secrets,
+    customer data, or personal and legal repos. An excluded repo is not an existing launchpad,
+    even if it looks like one. Also list each one under `out_of_scope` in `repos.yaml`, with
+    the reason "excluded by request".
+  - `active_months`: default 12. For a large org (more than ~60 repos in the window), propose
+    a shorter window or exclude globs.
+  Check the scope before scanning:
+  `scan-org.sh <org> "$SCAN" --scope <scratch>/scope.yaml --list-only` prints what is in, what
+  is excluded and how many are inactive. Show the person that list if it is long.
+
+**Launchpads built by 0.7.14.** Those kept their never-read list as `exclude_from_scans:` in
+`catalog/repos.yaml` and have no `scope.yaml`. Before any scan, copy every name on that list
+into the new `exclude:` (quoted) and drop the old key. Never scan such a launchpad's org with
+the default `"*"` scope until that is done.
 
 ## Step 2 — Scan (deterministic)
 
 ```bash
 SCAN=<scratch-dir>/launchpad-scan-<org>
-bash <this-skill>/scripts/scan-org.sh <org> "$SCAN"     # --exclude a,b  --months N  --repos a,b  --jobs N
+bash <this-skill>/scripts/scan-org.sh <org> "$SCAN" --scope <scratch>/scope.yaml   # --jobs N
 column -t -s$'\t' "$SCAN/summary.tsv"
 ```
 
@@ -65,25 +79,34 @@ time.
 
 **Look for an existing launchpad.** These are signs that one exists: a repo named `atlas`, `launchpad`,
 `handbook`, `engineering`, `docs`, `platform-docs` or `.github` that has mostly markdown, or a
-repo whose `refs_to` names many other repos. If you find one, stop and ask whether to
-**extend it** or build alongside it. **Default: extend it.** That means refresh mode, with one
+repo whose `refs_to` names many other repos. Also look for **agent-tooling repos**: shared
+skills, synced `CLAUDE.md` conventions or plugin sources (many `skills` in `summary.tsv`, few
+code files, names like `claude-*`, `ai-*`, `*-agent-*`). Such a repo is not a launchpad, but
+the launchpad should link it, and its conventions may be standards. Ask about it in Step 4.
+If you find an existing launchpad, stop and ask whether to **extend it** or build alongside it. **Default: extend it.** That means refresh mode, with one
 PR into that repo. Two launchpads is the worst outcome. Build alongside only when the person says the
 existing one is abandoned or is for a different audience.
+
+**Out-of-scope repos that in-scope repos depend on.** The scan prints them and writes
+`out-of-window-deps.tsv`. A repo used by several in-scope repos, such as a shared CI policy
+repo, is usually central even if nobody pushed it recently. Propose adding each one used by 2
+or more in-scope repos to `include` by exact name (Step 4, Q3).
 
 ## Step 3 — Read and analyse (subagents)
 
 The scan gives facts. The catalog needs judgement: what each repo is *for*, which rules span
-repos, what a person actually does in each repo. Fan out readers, about 5 repos per subagent,
-at most 4 at once. A large monorepo (the `monorepo` signal, or more than ~2,000 files) gets a
+repos, what a person actually does in each repo. Fan out readers, 5–8 repos per subagent, up to
+8 at once. A large monorepo (the `monorepo` signal, or more than ~2,000 files) gets a
 reader to itself. Use the brief in
 [`reference/analysis.md`](reference/analysis.md#reader-brief) verbatim. Each reader returns
 the JSON shape given there. Readers only read, through `gh api`, one file at a time. They
 never write to GitHub and **never clone**. Some repos keep secrets in cleartext, such as
 per-customer values or `.env` files, and a clone copies them to disk.
 
-Save each reader's reply to `<scratch>/readers/<batch>.json` before you use it. Readers often
-wrap the JSON in a ```` ```json ```` fence even when told not to. Strip the fence and parse.
-Do not send the reader back to try again.
+Each reader writes its JSON array to a file you name in its brief,
+`<work-dir>/readers/<batch>.json`, and replies with only that path and a repo count. That keeps
+the readers' output out of your own context. If a file is wrapped in a ```` ```json ```` fence,
+strip it and parse. Do not send the reader back to try again.
 
 Then synthesise, following [`reference/analysis.md`](reference/analysis.md):
 
@@ -107,22 +130,38 @@ Then synthesise, following [`reference/analysis.md`](reference/analysis.md):
    the same body is a candidate to **promote** to a launchpad skill. Repo skills stay where they are
    and are only indexed.
 
-## Step 4 — Propose the plan (one decision brief)
+## Step 4 — Propose the plan and get answers (stop here until answered)
 
-Show what you found and ask every open question at once. If a `decision-brief` skill is
-available, use it. If not, use `AskUserQuestion` for up to 4 questions, then a numbered list
-with your recommendation marked on each. Always include:
+The launchpad cannot be finished without the person's answers. **Do not start Step 5 until you
+have them.** Open with one line that says so, for example: *"I have 8 questions before I can
+build it. My recommendation is preselected on each."* Then show the repo table (below) and ask:
+
+1. **`AskUserQuestion` available** (an interactive Claude Code session): ask in rounds of up to 4
+   questions, blocking ones first, with the recommended option first and marked
+   "(Recommended)". Put the evidence in each option's description. A question that needs more
+   than four options, or a list to edit (repos in scope, playbooks), is asked as "Keep this list
+   / Change it", followed by a free-text answer.
+2. **No interactive tool** (a headless run, a scheduled job, a run whose operator is not
+   watching): write `DECISION-BRIEF.md` in the work dir, with numbered questions, lettered
+   options, the recommendation marked on each, a "changes" line each, and one answer line to
+   copy (`1A 2A 3B …`). Then **end the run** with: *"N questions need your answers before I can
+   build the launchpad: see DECISION-BRIEF.md and reply with the answer line."* Do not build
+   on your own defaults. A launchpad built on guesses gets trusted as fact.
+3. A `decision-brief` skill, if one is installed, may replace the markdown file in case 2.
+
+Always include:
 
 | # | Question | Default recommendation |
 |---|---|---|
 | Q1 | **Where the launchpad lives** | See [`reference/placement.md`](reference/placement.md). A **new private repo**, or an existing start-here repo whose root it takes over. Never a folder inside another repo. |
 | Q2 | **Name** | `launchpad`, or `atlas` (it means "the map"). Offer only free names: check each with `gh api repos/<org>/<name>` (404 = free). |
-| Q3 | **Repos in scope** | The active list from Step 2, with sandboxes and dead experiments left out. List what was left out. |
+| Q3 | **Repos in scope** | The active list from Step 2, with sandboxes and dead experiments left out, **plus** out-of-window repos that 2+ in-scope repos depend on. List what was left out, and the exclude globs. |
 | Q4 | **Playbooks** | The 3–8 from Step 3, each with its evidence. |
 | Q5 | **Standards** | The cross-repo rules found, each with the repos it was found in. |
 | Q6 | **Launchpad skills** | `route-task`, `wrap-up` and `refresh-launchpad` by default. Add any promoted duplicates. |
 | Q7 | **Back-links** | Whether to open a one-line PR in each repo's agent doc that points to the launchpad ("Org context: `<org>/<launchpad>`"). Default: **no** for the first version. Offer it after the person has used the launchpad. |
 | Q8 | **House rules** | Whether the router should carry a "Communication" section (how agents report back). Default: a short neutral one that they can edit. |
+| Q9 | **Agent-tooling repos and team skills** | Any repo found in Step 2 that holds shared skills or synced conventions: link it from the router and the skills index (default), or fold its conventions into standards. Also ask whether the team installs shared skills or plugins outside the org's repos (user-level `~/.claude/skills`, a plugin marketplace). The scan cannot see those. |
 
 Also show, in a short table: repo → class → one-line purpose → edges. This is the map they
 are approving.
@@ -141,8 +180,9 @@ template. Every section is filled from the scan, or removed, or left as a clearl
   README.md                 human entry: what the launchpad is, layout, org at a glance
   map.md                    how the repos fit together (mermaid graph + one paragraph per edge)
   catalog/
-    repos.yaml              every in-scope repo: slug, clone, purpose, class, language, CI,
-                            entry doc, authoritative docs, components (monorepos), edges
+    scope.yaml              which repos are covered: include/exclude globs, activity window
+    repos.yaml              the index: one line per repo (name, class, purpose) + aliases
+    repos/<name>.yaml       detail per repo: slug, clone, branch, docs, CI, components, edges
     environments.yaml       only if evidence: envs/clusters/hosts, what serves what
     artifacts.yaml          only if evidence: registries/package feeds and what goes where
   playbooks/<task>.md       one per approved task type
@@ -155,6 +195,14 @@ template. Every section is filled from the scan, or removed, or left as a clearl
 ```
 
 Rules while writing:
+- **Keep context small.** `AGENTS.md` loads into every session started in the launchpad (it is
+  `CLAUDE.md`). Keep it a router, under ~2,000 tokens. `catalog/repos.yaml` is read on most
+  tasks, so it is an index: one line per repo, under ~8,000 tokens even for 100 repos.
+  Everything else about a repo goes in `catalog/repos/<name>.yaml`. Playbooks and standards stay
+  under ~1,500 tokens each and link out for detail. The checker fails a file over its budget.
+- **Aliases.** Teams call things by product names and codenames ("Phoenix", "the billing stack"), not repo names.
+  Put them under `aliases:` in the index, mapping each one to its repos, so routing works on the
+  words people use.
 - **Link, don't copy.** A playbook names the repo's own doc and the path to it
   (`<repo>/docs/release.md`). It never pastes the steps from that doc. The launchpad's own steps are
   only the cross-repo glue: which repo first, what to update in another repo, which standard
@@ -191,7 +239,8 @@ greps for secret-looking strings. Fix everything it reports before Step 6. If
 
 ## Step 6 — Walk the person through it
 
-Show the tree, the router table, the map and one playbook in full. List every `unverified:` item, `(verify)` mark and
+Show the tree, the router table, the map and one playbook in full. Show the context cost line
+from `check-launchpad.sh`: what loads at session start and what a routed task adds. List every `unverified:` item, `(verify)` mark and
 `TODO:` with what would confirm it. Ask for corrections. This is the cheapest moment to fix a
 wrong purpose or a missing edge.
 
@@ -218,7 +267,8 @@ exact command for an org admin. Do not create the repo under a personal account 
 
 ## Step 8 — Report
 
-Lead with the link. Then: repos catalogued (and left out), playbooks, standards, launchpad skills,
+Lead with the link. Then the context cost (what loads at session start, what a routed task
+adds), repos catalogued (and left out), playbooks, standards, launchpad skills,
 open `unverified`/`TODO:` items, and how to use it: *start each session in the launchpad, run
 `/route-task <issue or description>`, finish with `/wrap-up`, and run `/refresh-launchpad` monthly or
 after adding a repo.*

@@ -8,6 +8,11 @@ description: Start any task in the {{ORG}} org. Understand the task, route it to
 {{LAUNCHPAD}} is the map. A task starts here, at the router. This skill **routes and lands**. The
 build, test and release steps live in the owning repo's docs, and this skill sends you there.
 
+**Read little.** Routing should cost a few thousand tokens, not a third of the context. Read the
+router (already loaded), the index `catalog/repos.yaml`, then **one** repo file and **one**
+playbook. Never read every file in `catalog/repos/`, `playbooks/` or `standards/`. Use
+`grep -n <word> catalog/repos.yaml playbooks/*.md` to find the one you need.
+
 ## Step 1 — Understand the task
 
 Accept an issue or PR URL or number, or a plain description. For a GitHub link, read all of it:
@@ -22,9 +27,11 @@ Know **what** is asked, **why**, and **how you'll know it's done** before going 
 
 ## Step 2 — Route to the owning repo
 
-Use the router in [`AGENTS.md`](../../../AGENTS.md), the [playbooks](../../../playbooks/) and
-[`catalog/repos.yaml`](../../../catalog/repos.yaml) (`purpose`, `components`). If the task spans
-repos, name the **primary** repo (where most code lands) and list the others.
+Use the router in [`AGENTS.md`](../../../AGENTS.md) first. If it does not settle the repo, read
+the index [`catalog/repos.yaml`](../../../catalog/repos.yaml) (names, classes, one-line purposes,
+and `aliases` for product names and codenames). Then read only the owning repo's detail file,
+`catalog/repos/<name>.yaml`, and the one playbook the router names. If the task spans repos,
+name the **primary** repo (where most code lands) and list the others.
 
 Say the route in one line before moving on, e.g. *"Change to `apps/web` → `{{ORG}}/<repo>`,
 playbook `<name>`."* If you can't pick the repo with confidence, ask. Landing in the wrong
@@ -42,8 +49,10 @@ git checkout -b <branch> origin/<default_branch>       # clean tree
 git worktree add -b <branch> ../<repo>-wt/<branch> origin/<default_branch>
 ```
 
-Branch name: `<issue-number>-<short-slug>`, lowercase, at most 60 characters. Use the PR's
-branch as-is if one exists.
+Branch name: the repo's own convention if its docs or the launchpad's standards name one.
+Otherwise `<issue-number>-<short-slug>`, lowercase, at most 60 characters. Use the PR's branch
+as-is if one exists. Some repos work on a long-lived branch rather than the default branch: the
+repo file's `default_branch` and `warnings` say so.
 
 ## Step 4 — Follow the repo's own docs
 
@@ -55,7 +64,14 @@ branch as-is if one exists.
    repo's docs.
 4. Check the [standards](../../../standards/) your change touches. They hold in every repo.
 
-## Step 5 — Close the loop
+## Step 5 — Hand off
+
+Say in one short paragraph: the repo and its local path, the branch, the playbook, the docs to
+read, and the standards that apply. That paragraph is all the work needs from {{LAUNCHPAD}}.
+Continue in this session, or, for a long task, start a fresh session in the repo's folder and
+paste the paragraph. The fresh session then carries none of the routing reads.
+
+## Step 6 — Close the loop
 
 Before merging, run [`/wrap-up`](../wrap-up/SKILL.md). It includes the step no repo does:
 checking whether {{LAUNCHPAD}} is now wrong or stale.

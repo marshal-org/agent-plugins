@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # scan-org.sh — read-only inventory of a GitHub organization for building a launchpad repo.
 #
-# Usage: scan-org.sh <org> <out-dir> [--months N] [--repos a,b,c] [--exclude a,b] [--include-archived] [--jobs N]
-#   --exclude       repos never read at all (listed in org.json with excluded: true)
-#   --exclude-from  a launchpad's catalog/repos.yaml: adds every name under its
-#                   exclude_from_scans: list (how refresh-launchpad keeps excluded repos unread)
+# Usage: scan-org.sh <org> <out-dir> [--scope catalog/scope.yaml] [--months N] [--repos a,b]
+#                    [--exclude a,b] [--include-archived] [--jobs N]
+#   --scope    a scope file (see templates/catalog/scope.yaml):
+#                org: acme              # optional; must match <org>
+#                active_months: 6       # only repos pushed in this window
+#                include_archived: false
+#                include: ["*"]         # globs; an exact name (no * or ?) is always in scope
+#                exclude: [old-*]       # globs; never read, whatever include says
+#              Flags given after --scope override its values; --exclude adds to its list.
+#   --repos    exact names only, ignoring the activity window (overrides include)
+#   --exclude  globs never read at all (listed in org.json with excluded: true)
+#   --list-only  write org.json, print the repos in scope and the excluded ones, then stop
 #
 # Writes:
 #   <out-dir>/org.json            org metadata + the repo list (all repos, with an `active` flag)
@@ -21,22 +29,42 @@ OUT="${2:?usage: scan-org.sh <org> <out-dir>}"
 shift 2
 MONTHS=12
 ONLY=""
+INCLUDE="*"
 EXCLUDE=""
 INCLUDE_ARCHIVED=0
 JOBS=6
+LIST_ONLY=0
 ONE=""
 need() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 needs a value" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
-  case "$1" in --include-archived) ;; *) need "$@" ;; esac
+  case "$1" in --include-archived|--list-only) ;; *) need "$@" ;; esac
   case "$1" in
-    --exclude-from)
-      [ -f "$2" ] || { echo "--exclude-from: no file $2" >&2; exit 2; }
-      EXTRA=$(awk '/^exclude_from_scans:/ {on=1; next} /^[^[:space:]#]/ {on=0} on && /^[[:space:]]*-[[:space:]]*/ {sub(/^[[:space:]]*-[[:space:]]*(name:[[:space:]]*)?/, ""); sub(/[[:space:]]*#.*$/, ""); gsub(/"/, ""); if ($0 != "") print}' "$2" | paste -sd, -)
-      EXCLUDE="${EXCLUDE:+$EXCLUDE,}$EXTRA"; shift 2 ;;
+    --scope)
+      [ -f "$2" ] || { echo "--scope: no file $2" >&2; exit 2; }
+      # A small reader for the scope file's flat keys and lists (flow [a, b] or block "- a"),
+      # so the script needs no YAML library. It prints key=value lines.
+      SC=$(awk '
+        function clean(v) { sub(/[[:space:]]+#.*$/, "", v); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); gsub(/^["\x27]|["\x27]$/, "", v); return v }
+        /^[[:space:]]*(#|$)/ { next }
+        /^[A-Za-z_]+:/ {
+          key = $0; sub(/:.*/, "", key); val = $0; sub(/^[^:]*:[[:space:]]*/, "", val); val = clean(val)
+          if (val ~ /^\[/) { gsub(/^\[|\]$/, "", val); n = split(val, a, ","); for (i = 1; i <= n; i++) { x = clean(a[i]); if (x != "") print key "=" x } ; key = "" }
+          else if (val != "") { print key "=" val; key = "" }
+          next }
+        /^[[:space:]]*-[[:space:]]*/ && key != "" { v = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", v); v = clean(v); if (v != "") print key "=" v }
+      ' "$2")
+      SORG=$(printf '%s\n' "$SC" | sed -n 's/^org=//p' | head -1)
+      [ -z "$SORG" ] || [ "$SORG" = "$ORG" ] || { echo "--scope is for org $SORG, not $ORG" >&2; exit 2; }
+      M=$(printf '%s\n' "$SC" | sed -n 's/^active_months=//p' | head -1); [ -z "$M" ] || MONTHS="$M"
+      A=$(printf '%s\n' "$SC" | sed -n 's/^include_archived=//p' | head -1); [ "$A" = true ] && INCLUDE_ARCHIVED=1
+      I=$(printf '%s\n' "$SC" | sed -n 's/^include=//p' | paste -sd, -); [ -z "$I" ] || INCLUDE="$I"
+      E=$(printf '%s\n' "$SC" | sed -n 's/^exclude=//p' | paste -sd, -); [ -z "$E" ] || EXCLUDE="${EXCLUDE:+$EXCLUDE,}$E"
+      shift 2 ;;
     --months) MONTHS="$2"; shift 2 ;;
     --repos) ONLY="$2"; shift 2 ;;
-    --exclude) EXCLUDE="$2"; shift 2 ;;
+    --exclude) EXCLUDE="${EXCLUDE:+$EXCLUDE,}$2"; shift 2 ;;
     --include-archived) INCLUDE_ARCHIVED=1; shift ;;
+    --list-only) LIST_ONLY=1; shift ;;
     --jobs) JOBS="$2"; shift 2 ;;
     --one) ONE="$2"; shift 2 ;;   # internal: scan a single repo (used by the parallel fan-out)
     *) echo "unknown flag: $1" >&2; exit 2 ;;
@@ -92,6 +120,7 @@ scan_one() {
   for s in $(printf '%s\n' "$PATHS" | g -E '(^|/)skills/[^/]+/SKILL\.md$' | g -v -E '(^|/)(node_modules|vendor)/' | head -80 || true); do
     FM=$(raw "$R" "$s" | awk 'NR==1 && /^---/ {f=1; next} f && /^---/ {exit} f {print}')
     NAME=$(printf '%s\n' "$FM" | sed -n 's/^name:[[:space:]]*//p' | head -1)
+    [ -n "$NAME" ] || NAME=$(basename "$(dirname "$s")")   # no frontmatter: the folder name is the skill name
     DESC=$(printf '%s\n' "$FM" | sed -n 's/^description:[[:space:]]*//p' | head -1 | cut -c1-400)
     KIND=repo; case "$s" in .claude/skills/*) KIND=repo ;; *) KIND=plugin-or-nested ;; esac
     SKILLS=$(jq -c --arg p "$s" --arg n "$NAME" --arg d "$DESC" --arg k "$KIND" '. + [{path: $p, name: $n, description: $d, kind: $k}]' <<<"$SKILLS")
@@ -174,25 +203,39 @@ gh repo list "$ORG" --limit 1000 \
        --json name,description,primaryLanguage,isArchived,isFork,isPrivate,isTemplate,pushedAt,defaultBranchRef,repositoryTopics,url \
        > "$OUT/.repolist.json"
 
-jq --arg cutoff "$CUTOFF" --arg only "$ONLY" --arg exclude "$EXCLUDE" --argjson arch "$INCLUDE_ARCHIVED" --argjson meta "$ORG_META" '
+jq --arg cutoff "$CUTOFF" --arg only "$ONLY" --arg include "$INCLUDE" --arg exclude "$EXCLUDE" --argjson arch "$INCLUDE_ARCHIVED" --argjson meta "$ORG_META" '
+  # Globs: * and ? only; everything else is literal.
+  def glob: "^" + (gsub("(?<c>[.+^$(){}|\\[\\]\\\\])"; "\\\(.c)") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$";
+  def any_glob($pats): . as $n | any($pats[]; . as $p | $n | test($p | glob));
   ($only | split(",") | map(select(. != ""))) as $pick
+  | ($include | split(",") | map(select(. != ""))) as $inc
+  | ($inc | map(select(test("[*?]") | not))) as $named
   | ($exclude | split(",") | map(select(. != ""))) as $skip
-  | {org: $meta, cutoff: $cutoff,
+  | {org: $meta, cutoff: $cutoff, include: $inc, exclude: $skip,
      repos: map({
        name, description, url, private: .isPrivate, fork: .isFork, template: .isTemplate,
        archived: .isArchived, pushed_at: .pushedAt,
        language: (.primaryLanguage.name // null),
        default_branch: (.defaultBranchRef.name // "main"),
        topics: [(.repositoryTopics // [])[] | .name? // .topic.name? // empty],
-       excluded: (.name as $n | $skip | index($n) != null),
-       active: (if (.name as $n | $skip | index($n) != null) then false
+       excluded: (.name | any_glob($skip)),
+       active: (if (.name | any_glob($skip)) then false
                 elif ($pick | length) > 0 then (.name as $n | $pick | index($n) != null)
-                else ((.isArchived | not) or $arch == 1) and (.isFork | not) and (.pushedAt >= $cutoff) end)
+                elif (.name as $n | $named | index($n) != null) then true
+                elif (.name | any_glob($inc)) then
+                  ((.isArchived | not) or $arch == 1) and (.isFork | not) and (.pushedAt >= $cutoff)
+                else false end)
      }) | sort_by(.pushed_at) | reverse}
 ' "$OUT/.repolist.json" > "$OUT/org.json"
 rm -f "$OUT/.repolist.json"
 
 ACTIVE=$(jq -r '.repos[] | select(.active) | .name' "$OUT/org.json")
+if [ "$LIST_ONLY" = 1 ]; then
+  jq -r '"in scope (\([.repos[] | select(.active)] | length)):", ([.repos[] | select(.active) | .name] | join(" ")),
+         "excluded (\([.repos[] | select(.excluded)] | length)):", ([.repos[] | select(.excluded) | .name] | join(" ")),
+         "not active (\([.repos[] | select((.active or .excluded) | not)] | length) older than \(.cutoff), archived or forks)"' "$OUT/org.json"
+  exit 0
+fi
 N=$(printf '%s\n' "$ACTIVE" | g -c . || true)
 echo "$N active repos of $(jq '.repos | length' "$OUT/org.json")" >&2
 
@@ -216,5 +259,20 @@ for R in $ACTIVE; do
           (.refs_to | join(","))] | @tsv' "$F" >> "$OUT/summary.tsv"
 done
 rm -f "$OUT/.names.json"
+
+# Repos outside the scope window that in-scope repos still depend on (reusable workflows, modules,
+# packages, mentions). Activity is a poor proxy for importance: the most depended-on repos are
+# often stable and rarely pushed. Excluded repos are never listed here.
+jq -rs --slurpfile org "$OUT/org.json" '
+  ($org[0].repos | map(select((.active or .excluded) | not)) | map({key: .name, value: .}) | from_entries) as $out
+  | [ .[] | .name as $from | .refs_to[] | select($out[.]) | {to: ., from: $from} ]
+  | group_by(.to) | map({repo: .[0].to, referenced_by: (map(.from) | unique)})
+  | sort_by(-(.referenced_by | length))
+  | .[] | [.repo, (.referenced_by | length | tostring), ($out[.repo].pushed_at // "-"), (if $out[.repo].archived then "archived" else "" end), (.referenced_by | join(","))] | @tsv
+' $(for n in $ACTIVE; do f="$OUT/repos/$n.json"; [ -f "$f" ] && printf '%s ' "$f"; done) < /dev/null > "$OUT/out-of-window-deps.tsv" 2>/dev/null || : > "$OUT/out-of-window-deps.tsv"
+if [ -s "$OUT/out-of-window-deps.tsv" ]; then
+  echo "out-of-scope repos that in-scope repos depend on (consider adding them to include):" >&2
+  awk -F'\t' '{printf "  %-40s used by %s repos (last push %s) %s\n", $1, $2, $3, $4}' "$OUT/out-of-window-deps.tsv" | head -15 >&2
+fi
 
 echo "done: $OUT/org.json, $OUT/repos/*.json, $OUT/summary.tsv" >&2

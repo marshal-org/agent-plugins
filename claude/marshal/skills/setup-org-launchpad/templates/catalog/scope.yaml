@@ -1,0 +1,18 @@
+# Which repos this launchpad covers. Read by scan-org.sh --scope, at build time and on every
+# /refresh-launchpad, so a change here takes effect on the next refresh.
+org: {{ORG}}
+
+# Only repos pushed within this many months are scanned (plus any exact name under include).
+active_months: {{ACTIVE_MONTHS}}
+include_archived: false
+
+# Globs (* and ?). "*" means every repo. An exact name (no * or ?) is always in scope, even if
+# it has not been pushed recently.
+include:
+  - "*"
+
+# Globs. Never read, not even on refresh, whatever include says. Put here any repo that must
+# not be read: cleartext secrets, customer data, personal or legal repos.
+# Quote every glob: an unquoted "- *-secrets" is a YAML alias and breaks the file.
+exclude:
+{{EXCLUDE}}

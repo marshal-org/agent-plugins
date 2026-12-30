@@ -3,6 +3,31 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.15
+
+`setup-org-launchpad`:
+
+- Asks before it builds. With the interactive question tool it asks its questions in rounds of
+  up to four, with its recommendation first. Without it (a headless run), it writes the
+  questions to `DECISION-BRIEF.md` and stops, saying how many answers it needs. It no longer
+  builds on its own defaults.
+- Keeps sessions light. `catalog/repos.yaml` is now an index (one line per repo, plus
+  `aliases` for product names and codenames). Each repo's detail is in
+  `catalog/repos/<name>.yaml`. `route-task` reads the index, one repo file and one playbook,
+  then hands off in one paragraph. The checker fails a file over its token budget and reports
+  what a session loads. On an 80-repo org, routing a task went from about 55,000 tokens to about
+  5,000.
+- `catalog/scope.yaml` sets which repos a launchpad covers: include globs (default `"*"`),
+  exclude globs (never read, not even on refresh), the activity window in months, and whether
+  archived repos count. An exact name under include is always covered.
+  `scan-org.sh --scope <file> --list-only` shows what is in and out before any repo is read.
+- The scan lists repos outside the window that covered repos still depend on, such as a shared
+  CI policy repo, and the skill proposes adding them.
+- Finds agent-tooling repos (shared skills, synced conventions) and asks how to link them.
+  Readers write their results to files, and up to 8 run at once. Skills without frontmatter
+  take their folder name. The checker accepts `repo@branch:path` for files that live on a
+  working branch.
+
 ## 0.7.14
 
 - New skill `setup-org-launchpad`: builds a launchpad repo for your GitHub organization, the repo that every

@@ -24,7 +24,7 @@ Not sure which repo owns what? → [`catalog/repos.yaml`](catalog/repos.yaml) an
 
 ## The catalog (machine-readable)
 
-- [`catalog/repos.yaml`](catalog/repos.yaml) — every repo: purpose, clone URL, entry doc, authoritative docs, CI, edges.
+- [`catalog/repos.yaml`](catalog/repos.yaml) — the index: one line per repo, plus `aliases` for product names. Detail per repo: `catalog/repos/<name>.yaml`.
 {{CATALOG_LINES}}
 
 ## Standards (cross-repo, authoritative here)

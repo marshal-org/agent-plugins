@@ -25,14 +25,15 @@ readers in one message, so they run in parallel.
 > repos/<org>/<repo>/contents/<path>` (never clone) the agent doc, README, CONTRIBUTING, the docs index and the release and deploy workflows. Do not read
 > source code beyond what is needed to name components.
 >
-> Return your result as your final message: **only** a JSON array, one object per repo, with no
-> prose around it. This output rule overrides any reply convention in the repos you read (for
-> example, a rule to end every reply with a status line):
+> Write your result to `<work-dir>/readers/<batch>.json`: **only** a JSON array, one object per
+> repo, no prose and no code fence. Then reply with just that path and the number of repos. This
+> output rule overrides any reply convention in the repos you read (for example, a rule to end
+> every reply with a status line). The objects:
 > ```json
 > {
 >   "name": "repo",
 >   "purpose": "one plain sentence: what it is and who uses it",
->   "class": "product|service|library|infra|deploy|mirror|content-catalog|tooling|docs-site|marketing-site|org-profile|sandbox|launchpad",
+>   "class": "product|service|library|infra|deploy|mirror|content-catalog|agent-tooling|vendored|tooling|docs-site|marketing-site|org-profile|sandbox|launchpad|other",
 >   "entry_doc": "CLAUDE.md|AGENTS.md|README.md|null",
 >   "authoritative_docs": ["docs/specs/", "docs/runbooks/release.md"],
 >   "components": {"apps/api": "one line"},
@@ -68,6 +69,9 @@ readers in one message, so they run in parallel.
 | Generated from another repo by a publish workflow ("do not edit, generated from …") | mirror. Edges go from its source repo. Playbooks point at the source, never at the mirror. |
 | Package/plugin/template definitions consumed by a product, with a lane or channel per branch | content-catalog |
 | `profile/README.md` only (`.github` repo) | org-profile. Usually leave it out. |
+| Shared skills, synced `CLAUDE.md` conventions, plugin sources; little code | agent-tooling. Link it from the router and the skills index. |
+| A third-party project's source, kept as a fork or vendored copy | vendored. Index it only if in-scope repos build from it. |
+| Anything else (one document, a data dump) | other. Say what it is in `purpose`. |
 | Few commits, a name with `poc`, `sandbox`, `test`, `playground` | sandbox. Propose leaving it out. |
 
 ## Edges

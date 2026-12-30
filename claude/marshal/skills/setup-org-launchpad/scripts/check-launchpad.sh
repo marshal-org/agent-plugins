@@ -37,7 +37,7 @@ MD=$(find . -name '*.md' -not -path './.git/*' -not -name '_TEMPLATE.md' | sort)
 if [ -L CLAUDE.md ] && [ "$(readlink CLAUDE.md)" = "AGENTS.md" ]; then ok "CLAUDE.md -> AGENTS.md"
 elif [ -f CLAUDE.md ]; then warn "CLAUDE.md is a file, not a symlink to AGENTS.md (fine on Windows; keep them identical)"
 else fail "CLAUDE.md missing"; fi
-for f in README.md map.md catalog/repos.yaml skills/README.md handoff/README.md \
+for f in README.md map.md catalog/repos.yaml catalog/scope.yaml catalog/repos skills/README.md handoff/README.md \
          .claude/skills/route-task/SKILL.md .claude/skills/wrap-up/SKILL.md \
          .claude/skills/refresh-launchpad/SKILL.md .claude/skills/refresh-launchpad/scan-org.sh \
          .claude/skills/refresh-launchpad/check-launchpad.sh; do
@@ -51,7 +51,7 @@ yaml_ok() {
   elif command -v yq >/dev/null; then yq '.' "$1" >/dev/null
   else return 2; fi
 }
-for y in $(find catalog -name '*.y*ml' 2>/dev/null); do
+for y in $(find catalog -name '*.y*ml' -not -name '_TEMPLATE*' 2>/dev/null); do
   yaml_ok "$y" >/dev/null 2>&1; rc=$?
   case $rc in 0) ok "$y parses" ;; 2) warn "no YAML parser (python3-yaml/ruby/yq); $y not checked" ;; *) fail "$y does not parse"; [ "$y" = catalog/repos.yaml ] && REPOS_BAD=1 ;; esac
 done
@@ -72,7 +72,7 @@ if [ -s .check-links.tmp ]; then cat .check-links.tmp; FAIL=1; else ok "relative
 rm -f .check-links.tmp
 
 # 4. No leftover placeholders.
-LEFT=$(grep -rn --exclude='_TEMPLATE.md' --exclude='check-launchpad.sh' --exclude='scan-org.sh' --exclude-dir=.git -E '\{\{[A-Z_]+[^}]*\}\}' . 2>/dev/null)
+LEFT=$(grep -rn --exclude='_TEMPLATE.*' --exclude='check-launchpad.sh' --exclude='scan-org.sh' --exclude-dir=.git -E '\{\{[A-Z_]+[^}]*\}\}' . 2>/dev/null)
 [ -z "$LEFT" ] && ok "no {{PLACEHOLDERS}} left" || { echo "$LEFT" | head -20; fail "placeholders left"; }
 
 # 5. Secret-looking strings.
@@ -86,7 +86,7 @@ catalog_names() {
   if python3 -c 'import yaml' 2>/dev/null; then
     python3 -c 'import yaml; d=yaml.safe_load(open("catalog/repos.yaml")) or {}; print("\n".join(r["name"] for r in (d.get("repos") or []) if isinstance(r, dict) and r.get("name")))'
   else
-    awk '/^repos:/ {on=1; next} /^[a-z_]+:/ {on=0} on && /^[[:space:]]*-[[:space:]]*name:/ {sub(/.*name:[[:space:]]*/, ""); sub(/[[:space:]]*#.*$/, ""); gsub(/"/, ""); print}' catalog/repos.yaml
+    awk '/^repos:/ {on=1; next} /^[a-z_]+:/ {on=0} on && /^[[:space:]]*-[[:space:]]*\{?[[:space:]]*name:/ {sub(/.*name:[[:space:]]*/, ""); sub(/[[:space:]]*#.*$/, ""); sub(/[,}].*$/, ""); gsub(/["[:space:]]/, ""); print}' catalog/repos.yaml
   fi
 }
 NAMES=""
@@ -96,6 +96,32 @@ else
   NAMES=$(catalog_names)
   [ -n "$NAMES" ] || fail "catalog/repos.yaml lists no repos"
 fi
+
+# 5b. One detail file per indexed repo (catalog/repos/<name>.yaml), and no orphans.
+if [ -n "$NAMES" ]; then
+  NOFILE=""; for n in $NAMES; do [ -f "catalog/repos/$n.yaml" ] || NOFILE+="$n "; done
+  [ -z "$NOFILE" ] && ok "every indexed repo has catalog/repos/<name>.yaml" || fail "no detail file for: $NOFILE"
+  ORPH=""; for f in catalog/repos/*.yaml; do [ -e "$f" ] || continue; case "$f" in */_*) continue ;; esac; b=$(basename "$f" .yaml); printf '%s\n' "$NAMES" | grep -Fqx -- "$b" || ORPH+="$b "; done
+  [ -z "$ORPH" ] || fail "detail files not in the index: $ORPH"
+fi
+
+# 5c. Context budget. AGENTS.md (as CLAUDE.md) is loaded into every session started here, and
+# route-task reads the index, one repo file and one playbook. Keep them small.
+tok() { [ -f "$1" ] && echo $(( $(wc -c < "$1") / 4 )) || echo 0; }
+budget() {   # file, fail-above, label
+  [ -f "$1" ] || return 0
+  n=$(tok "$1"); if [ "$n" -gt "$2" ]; then fail "$1 is ~$n tokens (budget $2): $3"; fi
+}
+budget AGENTS.md 4000 "it loads into every session; keep it a router, move detail to playbooks"
+budget catalog/repos.yaml 8000 "keep the index to name/class/purpose/aliases; detail goes in catalog/repos/<name>.yaml"
+for f in catalog/repos/*.yaml playbooks/*.md standards/*.md; do
+  [ -e "$f" ] || continue; case "$f" in *_TEMPLATE.*) continue ;; esac
+  budget "$f" 2000 "split it, or link to the doc in the repo it describes"
+done
+AUTO=$(( $(tok AGENTS.md 2>/dev/null || echo 0) ))
+for f in .claude/skills/*/SKILL.md; do [ -e "$f" ] && AUTO=$(( AUTO + $(awk 'NR==1&&/^---/{f=1;next} f&&/^---/{exit} f' "$f" | wc -c) / 4 )); done
+ROUTE=$(( AUTO + $(tok .claude/skills/route-task/SKILL.md 2>/dev/null || echo 0) + $(tok catalog/repos.yaml 2>/dev/null || echo 0) ))
+warn "context: ~$AUTO tokens load at session start; a routed task adds ~$((ROUTE - AUTO)) (route-task + index) plus one repo file and one playbook"
 
 # 6. Catalog repos exist in the org scan.
 if [ -n "$NAMES" ] && [ -n "$SCAN" ] && [ -f "$SCAN/org.json" ]; then
@@ -111,17 +137,22 @@ if [ -n "$NAMES" ] && [ -n "$REMOTE" ]; then
   # `.github` is skipped: the org repo of that name clashes with every repo's .github/ folder.
   RE=$(printf '%s\n' "$NAMES" | grep -vx '\.github' | sed 's/\./\\./g' | paste -sd'|' -)
   REFS=""
-  [ -n "$RE" ] && REFS=$(printf '%s\n' "$MD" | while IFS= read -r f; do [ -n "$f" ] && grep -ohE "\`($RE)/[A-Za-z0-9._/-]+\`" "$f"; done | tr -d '`' | sed -E 's#[/:]+$##' | sort -u)
+  [ -n "$RE" ] && REFS=$(printf '%s\n' "$MD" | while IFS= read -r f; do [ -n "$f" ] && grep -ohE "\`($RE)(/|@[A-Za-z0-9._/-]+:)[A-Za-z0-9._/-]+\`" "$f"; done | tr -d '`' | sed -E 's#/+$##' | sort -u)
   BADR=""
   CHECKED=0
   for r in $REFS; do
-    repo="${r%%/*}"; path="${r#*/}"
+    # `repo/path` is on the default branch; `repo@branch:path` names the branch.
+    REF=""
+    case "$r" in
+      *@*:*) repo="${r%%@*}"; rest="${r#*@}"; REF="?ref=${rest%%:*}"; path="${rest#*:}" ;;
+      *) repo="${r%%/*}"; path="${r#*/}" ;;
+    esac
     # Only file-like paths: skip `org/repo` slugs and bare one-word mentions (`docs/setup`),
     # which is what a repo named like the org or like a folder would otherwise turn into.
     case "$path" in */*|*.*) ;; *) continue ;; esac
     [ "$repo" = "$REMOTE" ] && printf '%s\n' $NAMES | grep -Fqx -- "${path%%/*}" && continue
     CHECKED=$((CHECKED + 1))
-    gh api "repos/$REMOTE/$repo/contents/$path" --silent 2>/dev/null || BADR+="$r "
+    gh api "repos/$REMOTE/$repo/contents/$path$REF" --silent 2>/dev/null || BADR+="$r "
   done
   N=$CHECKED
   [ -z "$BADR" ] && ok "$N cross-repo paths exist on GitHub" || fail "cross-repo paths not found: $BADR"
@@ -129,9 +160,9 @@ fi
 
 # 8. Open items, for the person to review (not failures). Convention: catalog entries list
 # inferred fields under `unverified:`; markdown marks an inferred statement with "(verify)".
-V=$( { grep -rhE '^[[:space:]]*unverified:' catalog 2>/dev/null | grep -v '^[[:space:]]*#'; \
+V=$( { grep -rhE --exclude='_TEMPLATE*' '^[[:space:]]*unverified:' catalog 2>/dev/null | grep -v '^[[:space:]]*#'; \
        grep -rhF '(verify)' --include='*.md' --exclude='_TEMPLATE.md' --exclude-dir=.git --exclude-dir=.claude . 2>/dev/null | grep -vF '`(verify)`'; } | wc -l)
-T=$( { grep -rhE 'TODO:' catalog 2>/dev/null | grep -vE '^[[:space:]]*#'; \
+T=$( { grep -rhE --exclude='_TEMPLATE*' 'TODO:' catalog 2>/dev/null | grep -vE '^[[:space:]]*#'; \
        grep -rhE 'TODO:' --include='*.md' --exclude='_TEMPLATE.md' --exclude-dir=.git --exclude-dir=.claude . 2>/dev/null; } | wc -l)
 warn "$V unverified items and $T TODOs to review"
 
