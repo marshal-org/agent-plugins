@@ -3,6 +3,18 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.14
+
+- New skill `setup-org-launchpad`: builds a launchpad repo for your GitHub organization, the repo that every
+  agent session and new engineer opens first. It reads every active repo (read only, through the
+  GitHub CLI), works out what each one is for and how they connect, and proposes where the
+  launchpad should live, its playbooks and its cross-repo standards in one brief. It then
+  generates a router for agents, a repo catalog, a map, environments, an index of each repo's
+  skills and three skills of its own (`route-task`, `wrap-up`, `refresh-launchpad`). It checks
+  the result (YAML, links, cross-repo paths on GitHub, secret-looking strings) and creates the
+  repo, private, only after you approve. Needs Claude Code with `gh` signed in. It does not use
+  the Marshal server.
+
 ## 0.7.13
 
 - In a space without the `inspect_self` capability, the inspector no longer asks the Marshal server

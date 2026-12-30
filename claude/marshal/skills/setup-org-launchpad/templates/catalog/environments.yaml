@@ -1,0 +1,19 @@
+# {{ORG}} — environments: where things run and what serves what.
+# Only facts with evidence. Inferred fields go in the entry's `unverified:` list. Unknowns stay `TODO:`.
+# Never put a secret value here; name where it lives instead.
+
+environments:
+  # staging:
+  #   kind: cluster          # cluster|vm|serverless|static-hosting|package-registry|channel
+  #   runs_on: <cluster / cloud project / hosting project>
+  #   hosts: [staging.example.com]
+  #   deployed_by:
+  #     - repo: deploy
+  #       how: .github/workflows/deploy.yml (environment: staging)
+  #   serves: [api, web]
+  #   unverified: [hosts]
+{{ENVIRONMENTS}}
+
+do_not_touch:
+  # Customer accounts, legacy projects, anything the docs warn about. One line on why.
+{{DO_NOT_TOUCH}}

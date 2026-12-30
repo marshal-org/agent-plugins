@@ -1,0 +1,10 @@
+# {{ORG}} — artifacts: which registry or feed gets what.
+# Publishing to the wrong place is a common mistake across repos; these are the routing rules.
+
+registries:
+  # ghcr:
+  #   host: ghcr.io/{{ORG}}
+  #   holds: Service container images, released by tag.
+  #   from: [api, web]
+  #   never: Dev/test images.
+{{REGISTRIES}}
