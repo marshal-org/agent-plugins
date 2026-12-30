@@ -3,6 +3,17 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.16
+
+- New skill `decision-brief`: when Claude needs several answers from you, it builds one page
+  with numbered questions, lettered options and its recommendation already selected on each.
+  You change only what you disagree with and copy back one short line, such as `Q1:B Q2:A`.
+  Every option shows how it works, what it costs and whether it can be undone. The page is a
+  single file in Marshal's look, with light and dark themes, and reads well on a phone. It works in any
+  project. Inside a Marshal space the brief opens as a live preview, and a headless run attaches
+  it to its question.
+- `autopilot` setup uses `decision-brief` for its questions.
+
 ## 0.7.15
 
 `setup-org-launchpad`:

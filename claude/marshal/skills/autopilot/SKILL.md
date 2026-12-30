@@ -88,11 +88,11 @@ brief, each item with your recommendation pre-selected:
 
 How to ask:
 
-- If this client can publish an interactive page (an Artifact tool is listed), build the brief
-  as a page: numbered questions, lettered options, the recommendation selected, and a
-  copy-paste answer line such as `Q1:A Q2:A Q3:B Q4:A Q5:A Q6:A Q7:A`.
-- Otherwise ask the same numbered questions in chat, with lettered options, the recommendation
-  marked on each, and the same answer line for them to fill in.
+- Use the `decision-brief` skill: one page with numbered questions, lettered options, the
+  recommendation selected, and a copy-paste answer line such as
+  `Q1:A Q2:A Q3:B Q4:A Q5:A Q6:A Q7:A`.
+- If the page cannot be shown, ask the same numbered questions in chat, with lettered options,
+  the recommendation marked on each, and the same answer line for them to fill in.
 
 Then call `autopilot_setup` with `confirm: false` and the answers (`mode`, `servers`,
 `watch_deputies`, `watch_repos`, `merge_bar`, `merge_bar_words`, `notify_desktop`, `reach`,

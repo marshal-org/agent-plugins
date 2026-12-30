@@ -19,6 +19,7 @@ One plugin, `marshal`, in `claude/marshal/`:
 | Part | Where it works | What it does |
 |---|---|---|
 | Skills `delegate`, `inbox`, `debug-run`, `improve-deputy`, `suggest-stack` | Anywhere the Marshal MCP is connected | Teach Claude to hand a task to a Marshal run, triage what waits on you, find why a run failed, find where a deputy's runs lose time and money and what to change, and build the org's first stack and manifests from your repositories |
+| Skill `decision-brief` | Claude Code, on a laptop or inside a Marshal space (no Marshal server needed) | When Claude needs several answers from you, it builds one page: numbered questions, lettered options, its recommendation already selected, and a short answer line you copy back. A single file in Marshal's look, with light and dark themes. Inside a space it opens as a live preview, and a headless run attaches it to its question |
 | Skill `setup-org-launchpad` | Claude Code with `gh` signed in (no Marshal server needed) | Build a launchpad repo for your GitHub organization: the start-here repo with a router for agents, a repo catalog and map, playbooks, cross-repo standards, an index of every repo's skills, and its own `route-task`, `wrap-up` and `refresh-launchpad` skills |
 | Marshal Autopilot, skill `autopilot` | Claude Code (it runs in the plugin's hooks) | Answers the questions your runs ask, by rules you set, and notifies you about the rest; starts in Shadow (shows what it would answer). An MCP server's approval of a tool call (marked `raised_by: mcp` by the platform) is answered only by a policy rule that names it (`kinds: [mcp_approval]`), and only with an exact "Allow once" or a deny. Watches running runs' PR checks and tells a run which check failed and why. Policy, train overlay and journal are local files, mode 0600, in the plugin's data folder |
 | Fleet pane `/marshal-fleet` | Claude Code on a laptop, or inside a space with `marshal-orchestration` | Your runs on one Marshal cell: what needs you (answer with a press), failed or parked, running, queued, recently ended. Status line, toasts, a desktop notification on a new ask |
@@ -79,7 +80,7 @@ carries `marshal-plugin-<version>.zip` and its `.sha256`: the plugin alone, with
    the plugin's `url` setting) and sign in. Your org must have MCP access turned on.
 
 In Claude Desktop the upload gives you the skills (`delegate`, `inbox`, `debug-run`,
-`improve-deputy`, `suggest-stack`; `autopilot` needs Claude Code, where the plugin's hooks run). The panes are a Claude Code mod and run in the Claude Code terminal. The live
+`improve-deputy`, `suggest-stack`, `decision-brief`; `autopilot` needs Claude Code, where the plugin's hooks run). The panes are a Claude Code mod and run in the Claude Code terminal. The live
 view in Claude Desktop is the fleet card: ask "show my Marshal fleet" (see below).
 
 What it shows:

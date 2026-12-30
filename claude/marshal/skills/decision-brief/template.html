@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>PROJECT NAME · Marshal decision brief</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cpath d='M60 14 L100 30 V58 C100 84 82 102 60 110 C38 102 20 84 20 58 V30 Z' fill='none' stroke='%23E8B339' stroke-width='6' stroke-linejoin='round'/%3E%3Cpolyline points='54,44 74,62 54,80' fill='none' stroke='%23E8B339' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  /* ── tokens ── Marshal's theme: gold on navy in dark, gold on slate in light.
+     Every colour is defined at :root first, then only REDEFINED in the two dark
+     blocks below. Never give a colour its only definition inside a theme block:
+     the default "system" setting stamps no attribute, so such a colour never
+     applies and the page renders one theme on the other's ground.
+     --accent is the gold FILL (navy text goes on it); --accent-text is gold for
+     TEXT and lines, deeper in light so it stays readable on white. */
+  :root{
+    --paper:#F5F7FA; --surface:#FFFFFF; --surface-2:#EDF0F5; --code-bg:#EDF0F5;
+    --ink:#0B1220; --ink-2:#334155; --ink-3:#566173;
+    --rule:#E3E7EE; --rule-2:#CDD3DD;
+    --accent:#D99A1F; --accent-text:#875800; --accent-2:#4338CA;
+    --on-accent:#0A0F1E;
+    --accent-wash:color-mix(in srgb,var(--accent) 16%,var(--surface));
+    --shadow:0 1px 2px rgba(11,18,32,.06);
+    --radius:6px; --radius-sm:4px;
+    --font-sans:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+    --font-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){
+      --paper:#0A0F1E; --surface:#161E33; --surface-2:#1A2236; --code-bg:#070B17;
+      --ink:#E8ECF5; --ink-2:#A6B0C9; --ink-3:#8590A9;
+      --rule:#1F2A40; --rule-2:#323F63;
+      --accent:#E8B339; --accent-text:#E8B339; --accent-2:#9999F9;
+      --shadow:0 1px 2px rgba(0,0,0,.4);
+    }
+  }
+  :root[data-theme="dark"]{
+    --paper:#0A0F1E; --surface:#161E33; --surface-2:#1A2236; --code-bg:#070B17;
+    --ink:#E8ECF5; --ink-2:#A6B0C9; --ink-3:#8590A9;
+    --rule:#1F2A40; --rule-2:#323F63;
+    --accent:#E8B339; --accent-text:#E8B339; --accent-2:#9999F9;
+    --shadow:0 1px 2px rgba(0,0,0,.4);
+  }
+
+  *{box-sizing:border-box}
+  body{
+    background:var(--paper); color:var(--ink); margin:0;
+    font-family:var(--font-sans);
+    font-size:16px; line-height:1.6; -webkit-font-smoothing:antialiased;
+  }
+  .mono,code,.eyebrow,.qid,.opt-key,.tag{font-family:var(--font-mono)}
+  a{color:var(--accent-2);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--accent-2) 35%,transparent)}
+  :focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+
+  .wrap{max-width:800px;margin:0 auto;padding:0 24px 100px}
+  /* ── brand bar ── the Marshal lockup: gold mark, lowercase wordmark */
+  .brand{display:flex;align-items:center;gap:9px;padding:22px 0 0;color:var(--ink);font-weight:600;letter-spacing:-.02em;font-size:1.06rem}
+  .brand svg{color:var(--accent);flex:none}
+  .brand .kind{margin-left:auto;font-family:var(--font-mono);font-size:.68rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+  header{padding:38px 0 32px;border-bottom:1px solid var(--rule-2)}
+  .eyebrow{font-size:.7rem;letter-spacing:.16em;text-transform:uppercase;color:var(--accent-text);font-weight:600}
+  h1{font-size:clamp(1.9rem,4.2vw,2.6rem);line-height:1.1;letter-spacing:-.03em;margin:.5rem 0 0;font-weight:700;text-wrap:balance}
+  .deck{font-size:1.14rem;color:var(--ink-2);margin:1.2rem 0 0;max-width:60ch;line-height:1.55}
+  .howto{border-radius:var(--radius);margin-top:26px;padding:14px 18px;border:1px solid var(--rule-2);background:var(--surface);font-size:.9rem;box-shadow:var(--shadow)}
+  .howto b{color:var(--accent-text)}
+  h2{font-size:1.4rem;margin:56px 0 0;letter-spacing:-.02em;font-weight:650}
+  .sect-note{color:var(--ink-3);font-size:.88rem;margin:.5rem 0 0;max-width:62ch}
+  p{max-width:66ch}
+
+  /* ── question card ── */
+  .q{border-radius:var(--radius);overflow:hidden;border:1px solid var(--rule-2);background:var(--surface);margin:22px 0;box-shadow:var(--shadow)}
+  .q-hd{padding:15px 18px 13px;display:flex;gap:13px;align-items:baseline;border-bottom:1px solid var(--rule)}
+  .qid{font-size:.7rem;letter-spacing:.1em;color:var(--accent-text);font-weight:700;flex:none;padding-top:.15em}
+  .q-t{font-weight:650;font-size:1.02rem;letter-spacing:-.01em;line-height:1.35}
+  .opts{display:flex;flex-direction:column}
+  .opt{
+    display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left;
+    background:none;border:0;border-bottom:1px solid var(--rule);
+    padding:12px 18px;cursor:pointer;color:var(--ink);font:inherit;font-size:.92rem;line-height:1.45;
+  }
+  .opt:hover{background:var(--surface-2)}
+  .opt-key{border-radius:var(--radius-sm);flex:none;width:22px;height:22px;border:1px solid var(--rule-2);display:grid;place-items:center;font-size:.7rem;font-weight:700;color:var(--ink-3);margin-top:.1em}
+  .opt[aria-checked="true"]{background:var(--accent-wash)}
+  .opt[aria-checked="true"] .opt-key{border-color:var(--accent);background:var(--accent);color:var(--on-accent)}
+  .opt[aria-checked="true"] .opt-b > span{color:var(--ink-2)}
+  .opt-b b{font-weight:600}
+  .opt-b > span{color:var(--ink-3);display:block;font-size:.84rem;margin-top:2px}
+  .tag{border-radius:3px;font-size:.6rem;letter-spacing:.09em;text-transform:uppercase;color:var(--accent-text);border:1px solid color-mix(in srgb,var(--accent-text) 45%,transparent);padding:1px 5px;margin-left:7px;white-space:nowrap;font-weight:700;vertical-align:1px}
+  .q-ft{padding:11px 18px;font-size:.83rem;color:var(--ink-3);background:var(--surface-2);line-height:1.5}
+  .q-ft b{color:var(--ink-2);font-family:var(--font-mono);font-size:.7rem;letter-spacing:.09em;text-transform:uppercase}
+
+  /* ── context block ── the facts a reader needs to judge the question without the chat */
+  .q-ctx{margin:0;padding:12px 18px;border-bottom:1px solid var(--rule);font-size:.86rem;color:var(--ink-2);display:grid;grid-template-columns:max-content 1fr;gap:4px 14px}
+  .q-ctx dt,.opt-more dt{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);padding-top:.25em}
+  .q-ctx dd,.opt-more dd{margin:0}
+
+  /* ── option detail panel ── a <details> right after its option button; a
+     button cannot hold interactive content, so the panel is a sibling */
+  .opt-more{border-bottom:1px solid var(--rule);font-size:.84rem;color:var(--ink-2)}
+  .opt-more summary{cursor:pointer;padding:4px 18px 8px 52px;font-size:.72rem;color:var(--accent-2);font-family:var(--font-mono);letter-spacing:.04em;list-style:none}
+  .opt-more summary::-webkit-details-marker{display:none}
+  .opt-more summary::before{content:"+ "}
+  .opt-more[open] summary::before{content:"\2212 "}
+  .opt-more dl{margin:0;padding:0 18px 12px 52px;display:grid;grid-template-columns:max-content 1fr;gap:3px 14px}
+  .opt:has(+ .opt-more){border-bottom:0}
+
+  /* ── comment toggle ── per question, plus one general note in the reply bar */
+  .q-cm{border-top:1px solid var(--rule)}
+  .q-cm summary{cursor:pointer;padding:8px 18px;font-size:.72rem;color:var(--ink-3);font-family:var(--font-mono);letter-spacing:.04em;list-style:none}
+  .q-cm summary::-webkit-details-marker{display:none}
+  .q-cm[data-has="1"] summary{color:var(--accent-text)}
+  .q-cm textarea,.reply textarea{display:block;width:calc(100% - 36px);margin:0 18px 12px;min-height:60px;padding:8px 10px;font:inherit;font-size:.86rem;color:var(--ink);background:var(--surface);border:1px solid var(--rule-2);resize:vertical}
+  .q-cm textarea:focus,.reply textarea:focus{outline:2px solid var(--accent-text);outline-offset:0;border-color:var(--accent-text)}
+
+  /* ── already settled ── decisions with a real alternative that are NOT asked again */
+  .settled{overflow-x:auto;margin:18px 0}
+  .settled table{border-collapse:collapse;width:100%;font-size:.86rem;background:var(--surface)}
+  .settled th,.settled td{border:1px solid var(--rule);padding:7px 11px;text-align:left;vertical-align:top}
+  .settled th{background:var(--surface-2);color:var(--ink-2);font-weight:650}
+
+  /* ── "Other" row ── injected by the script into every .opts: a radio plus a text field */
+  .other{display:flex;align-items:center;border-bottom:1px solid var(--rule)}
+  .other .opt{width:auto;flex:none;border-bottom:0;padding-right:10px}
+  .other[data-on="1"]{background:var(--accent-wash)}
+  .other input{flex:1;min-width:0;margin:8px 18px 8px 0;padding:7px 10px;font:inherit;font-size:.88rem;color:var(--ink);background:var(--surface);border:1px solid var(--rule-2)}
+  .other input::placeholder{color:var(--ink-3)}
+  .other input:focus{outline:2px solid var(--accent-text);outline-offset:0;border-color:var(--accent-text)}
+
+  /* ── sticky reply builder ── */
+  .reply{border-radius:var(--radius) var(--radius) 0 0;position:sticky;bottom:0;margin-top:56px;border:1px solid var(--accent-text);background:var(--surface);box-shadow:0 -2px 12px rgba(11,18,32,.10)}
+  .reply-hd{padding:13px 18px 0;font-size:.7rem;letter-spacing:.11em;text-transform:uppercase;color:var(--accent-text);font-weight:700;font-family:var(--font-mono)}
+  .reply-body{padding:10px 18px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  #answer{border-radius:var(--radius-sm);flex:1;min-width:240px;background:var(--code-bg);border:1px solid var(--rule);padding:11px 13px;font-family:var(--font-mono);font-size:.82rem;color:var(--ink);word-break:break-word;line-height:1.6;white-space:pre-wrap}
+  button.copy{background:var(--accent);color:var(--on-accent);border:0;border-radius:var(--radius-sm);padding:11px 18px;font:inherit;font-size:.82rem;font-weight:650;cursor:pointer;font-family:var(--font-mono);letter-spacing:.04em}
+  .reply-hd .count{color:var(--ink-3);font-weight:600;margin-left:8px}
+  .reply details summary{cursor:pointer;padding:0 18px 10px;font-size:.72rem;color:var(--ink-3);font-family:var(--font-mono);list-style:none}
+  .reply details summary::-webkit-details-marker{display:none}
+  .reply-note{padding:0 18px 14px;font-size:.8rem;color:var(--ink-3);margin:0}
+  footer .made{float:right}
+  footer{margin-top:40px;padding-top:20px;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3);font-family:var(--font-mono)}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<!-- Brand bar: keep it as it is. -->
+<div class="brand"><svg width="24" height="24" viewBox="0 0 120 120" fill="none" aria-hidden="true"><path d="M60 14 L100 30 V58 C100 84 82 102 60 110 C38 102 20 84 20 58 V30 Z" stroke="currentColor" stroke-width="6" stroke-linejoin="round"/><polyline points="54,44 74,62 54,80" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg><span>marshal</span><span class="kind">Decision brief</span></div>
+
+<header>
+  <p class="eyebrow">PROJECT NAME</p>
+  <h1>HEADLINE: say what answering unlocks</h1>
+  <p class="deck">One or two sentences on why these specific questions and not others. Link the
+  full analysis rather than restating it: <a href="#">the full report</a>.</p>
+  <div class="howto">
+    <b>How to use this:</b> every question is pre-set to my recommendation. Click anything you
+    disagree with, or type your own answer in the <b>Other</b> field. Open <b>details</b> under an
+    option to see how it works and whether it can be undone. Use <b>comment</b> to flag a question
+    without changing your pick. Then copy the text at the bottom, or just tell me the exceptions
+    in plain words.
+  </div>
+</header>
+
+<!-- Optional: a 3-cell recap strip goes here. Cut it if the reader has context. -->
+
+<!-- Optional: decisions already taken that had a real alternative, so they are
+     not asked again. Cut the whole block when there are none. -->
+<h2>Already settled</h2>
+<p class="sect-note">Not asked again. Comment on the question it affects if one of these is wrong.</p>
+<div class="settled"><table>
+  <tr><th>Decision</th><th>Follows from</th><th>Considered</th></tr>
+  <tr><td>What was decided.</td><td>The fact or earlier answer it rests on.</td><td>The alternative that lost.</td></tr>
+</table></div>
+
+<h2>Block A: blocking</h2>
+<p class="sect-note">Why this block blocks: nothing downstream can be scheduled until these are settled.</p>
+
+<div class="q" data-q="1">
+  <div class="q-hd"><span class="qid">Q1</span><span class="q-t">The question, phrased as a real question.</span></div>
+  <!-- Context: cut any row that is empty; cut the whole <dl> on a self-explanatory question. -->
+  <dl class="q-ctx">
+    <dt>Problem</dt><dd>What breaks, or what is missing.</dd>
+    <dt>Why now</dt><dd>What forces the call at this point.</dd>
+    <dt>Known</dt><dd>Facts with evidence: <code>path/to/file:42</code>, a link, a measured number.</dd>
+    <dt>Affects</dt><dd>Who or what sees the result.</dd>
+  </dl>
+  <div class="opts" role="radiogroup" aria-label="Q1">
+    <button class="opt" role="radio" data-k="A"><span class="opt-key">A</span><span class="opt-b"><b>Option label</b><span>What it means and what it costs. Every option must be one you'd accept.</span></span></button>
+    <details class="opt-more"><summary>details</summary><dl>
+      <dt>How</dt><dd>How it works, in one or two sentences.</dd>
+      <dt>Gains</dt><dd>What it gives.</dd>
+      <dt>Costs</dt><dd>What it costs or gives up.</dd>
+      <dt>Effort</dt><dd>Size of the work, and its risk.</dd>
+      <dt>Reversible</dt><dd>Yes, cheap / Yes, with a migration / No. Say why.</dd>
+    </dl></details>
+    <button class="opt" role="radio" data-k="B" data-rec="1"><span class="opt-key">B</span><span class="opt-b"><b>The recommended option<span class="tag">rec</span></b><span>Why this one. Pre-selected via data-rec.</span></span></button>
+    <details class="opt-more"><summary>details</summary><dl>
+      <dt>How</dt><dd>How it works.</dd>
+      <dt>Gains</dt><dd>What it gives.</dd>
+      <dt>Costs</dt><dd>What it costs.</dd>
+      <dt>Effort</dt><dd>Size and risk.</dd>
+      <dt>Reversible</dt><dd>Yes / No, and why.</dd>
+    </dl></details>
+    <button class="opt" role="radio" data-k="C"><span class="opt-key">C</span><span class="opt-b"><b>Third option</b><span>Its genuine cost, named.</span></span></button>
+    <details class="opt-more"><summary>details</summary><dl>
+      <dt>How</dt><dd>How it works.</dd>
+      <dt>Gains</dt><dd>What it gives.</dd>
+      <dt>Costs</dt><dd>What it costs.</dd>
+      <dt>Effort</dt><dd>Size and risk.</dd>
+      <dt>Reversible</dt><dd>Yes / No, and why.</dd>
+    </dl></details>
+  </div>
+  <p class="q-ft"><b>Changes</b> &nbsp;What a different answer actually reorders downstream. Without this the choice is between adjectives.</p>
+</div>
+
+<h2>Block B: confirm or override</h2>
+<p class="sect-note">Recommendation on each; skip any you agree with.</p>
+
+<div class="q" data-q="2">
+  <div class="q-hd"><span class="qid">Q2</span><span class="q-t">A two-option call.</span></div>
+  <div class="opts" role="radiogroup" aria-label="Q2">
+    <button class="opt" role="radio" data-k="A" data-rec="1"><span class="opt-key">A</span><span class="opt-b"><b>Recommended<span class="tag">rec</span></b><span>Reason.</span></span></button>
+    <details class="opt-more"><summary>details</summary><dl>
+      <dt>Reversible</dt><dd>On a simple question, Reversible alone is enough.</dd>
+    </dl></details>
+    <button class="opt" role="radio" data-k="B"><span class="opt-key">B</span><span class="opt-b"><b>The alternative</b><span>Reason it loses, honestly, not as a straw man.</span></span></button>
+    <details class="opt-more"><summary>details</summary><dl>
+      <dt>Reversible</dt><dd>Yes / No, and why.</dd>
+    </dl></details>
+  </div>
+  <p class="q-ft"><b>Changes</b> &nbsp;What a different answer reorders.</p>
+</div>
+
+<div class="reply">
+  <p class="reply-hd">Your answers<span class="count" id="count"></span></p>
+  <div class="reply-body">
+    <div id="answer" aria-live="polite"></div>
+    <button class="copy" id="copy" type="button">Copy</button>
+  </div>
+  <details id="general"><summary>+ general comment</summary><textarea aria-label="General comment on this brief" placeholder="Anything that is not about one question"></textarea></details>
+  <p class="reply-note">Paste this back to me, or just name the ones you'd change.</p>
+</div>
+
+<footer>Recommendations are mine. Override freely.<span class="made">Decision brief by <a href="https://marshal.codes">Marshal</a></span></footer>
+
+</div>
+
+<script>
+  // Reply builder: pre-selects every [data-rec] option, keeps one selection per
+  // card, and renders a terse "Q1:B  Q2:A" line the reader can paste back.
+  // Only numbered question cards. A plain .q box (a facts panel reusing the card
+  // look) has no .opts, and treating it as a card crashed the whole script.
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.q[data-q]'))
+    .filter(function (card) { return card.querySelector('.opts'); });
+
+  // Every question also takes a free-text answer: an "Other" radio plus a text
+  // field, injected here so the markup above stays the lettered options only.
+  // Typing in the field selects "Other"; the text goes into the answer line.
+  // Runs BEFORE the wiring below, so the Other radio joins each card's options
+  // and arrow-key navigation reaches it like any other option.
+  cards.forEach(function (card) {
+    var row = document.createElement('div');
+    row.className = 'other';
+    var btn = document.createElement('button');
+    btn.className = 'opt';
+    btn.type = 'button';
+    btn.setAttribute('role', 'radio');
+    btn.dataset.k = 'Other';
+    btn.innerHTML = '<span class="opt-key">+</span><span class="opt-b"><b>Other</b></span>';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Your own answer, in plain words';
+    input.setAttribute('aria-label', 'Q' + card.dataset.q + ' other answer');
+    row.appendChild(btn);
+    row.appendChild(input);
+    card.querySelector('.opts').appendChild(row);
+
+    // A comment flags the question itself ("this is the wrong question", "unclear")
+    // without changing the pick. It goes into the copied text as its own line.
+    var cm = document.createElement('details');
+    cm.className = 'q-cm';
+    cm.innerHTML = '<summary>+ comment</summary><textarea placeholder="What is wrong or unclear in this question"></textarea>';
+    cm.querySelector('textarea').setAttribute('aria-label', 'Q' + card.dataset.q + ' comment');
+    card.appendChild(cm);
+  });
+
+  // Escape backslashes and quotes so the text stays parseable: Q6:Other "use \"v2\" API"
+  function quote(text) { return '"' + (text || '?').replace(/\s*[\r\n]+\s*/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'; }
+
+  function render() {
+    var changed = 0, notes = [];
+    var line = cards.map(function (card) {
+      var sel = card.querySelector('.opt[aria-checked="true"]');
+      var id = 'Q' + card.dataset.q;
+      var note = card.querySelector('.q-cm textarea').value.trim();
+      card.querySelector('.q-cm').dataset.has = note ? '1' : '0';
+      if (note) notes.push(id + ' comment: ' + quote(note));
+      if (!sel) return id + ':?';
+      if (!sel.dataset.rec) changed++;
+      if (sel.dataset.k !== 'Other') return id + ':' + sel.dataset.k;
+      return id + ':Other ' + quote(card.querySelector('.other input').value.trim());
+    }).join('  ');
+    var generalEl = document.querySelector('#general textarea');
+    var general = generalEl ? generalEl.value.trim() : '';
+    if (general) notes.push('General: ' + quote(general));
+    document.getElementById('answer').textContent = [line].concat(notes).join('\n');
+    document.getElementById('count').textContent = ' · ' + changed + ' of ' + cards.length + ' changed from my pick' +
+      (notes.length ? ' · ' + notes.length + ' comment' + (notes.length > 1 ? 's' : '') : '');
+  }
+
+  document.querySelectorAll('.q-cm textarea, #general textarea').forEach(function (t) {
+    t.addEventListener('input', render);
+  });
+
+  cards.forEach(function (card) {
+    var opts = Array.prototype.slice.call(card.querySelectorAll('.opt'));
+    var row = card.querySelector('.other');
+    var input = row.querySelector('input');
+    var otherBtn = row.querySelector('.opt');
+
+    // Roving tabindex: a radiogroup is ONE tab stop, not one per option;
+    // otherwise a keyboard user tabs through every option of every question.
+    // Only the checked option is tabbable; arrows move within the group.
+    function rove() {
+      var any = false;
+      opts.forEach(function (o) {
+        var on = o.getAttribute('aria-checked') === 'true';
+        any = any || on;
+        o.setAttribute('tabindex', on ? '0' : '-1');
+      });
+      // Nothing selected: the first option stays reachable by Tab.
+      if (!any && opts.length) opts[0].setAttribute('tabindex', '0');
+    }
+
+    function select(opt) {
+      opts.forEach(function (o) { o.setAttribute('aria-checked', 'false'); });
+      opt.setAttribute('aria-checked', 'true');
+      row.dataset.on = opt === otherBtn ? '1' : '0';
+      rove();
+      render();
+    }
+
+    // Typing selects Other (once) and keeps the answer line in step with the text.
+    input.addEventListener('input', function () {
+      if (input.value.trim() && otherBtn.getAttribute('aria-checked') !== 'true') select(otherBtn);
+      else render();
+    });
+    // Clicking the Other radio (or Space/Enter on it) moves focus into its field.
+    otherBtn.addEventListener('click', function () { input.focus(); });
+
+    opts.forEach(function (opt, i) {
+      opt.setAttribute('aria-checked', opt.dataset.rec ? 'true' : 'false');
+      opt.addEventListener('click', function () { select(opt); });
+      opt.addEventListener('keydown', function (e) {
+        var next;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (i + 1) % opts.length;
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (i - 1 + opts.length) % opts.length;
+        else return;
+        e.preventDefault();          // selection follows focus, per the radio pattern
+        select(opts[next]);
+        opts[next].focus();
+      });
+    });
+
+    rove();
+  });
+
+  document.getElementById('copy').addEventListener('click', function () {
+    var btn = this;
+    var answer = document.getElementById('answer');
+
+    var flash = function (label, ms) {
+      btn.textContent = label;
+      setTimeout(function () { btn.textContent = 'Copy'; }, ms || 1600);
+    };
+
+    // Never claim "Copied" unless the write actually resolved. A page shown
+    // inside another page runs in an iframe where the clipboard API can be blocked; the
+    // honest fallback is to select the text and say so.
+    var manual = function () {
+      var range = document.createRange();
+      range.selectNodeContents(answer);
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+      var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+      flash(mac ? 'Press ⌘C' : 'Press Ctrl+C', 2600);
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(answer.textContent).then(function () { flash('Copied'); }, manual);
+    } else {
+      manual();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>
