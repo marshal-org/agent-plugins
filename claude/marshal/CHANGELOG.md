@@ -3,6 +3,24 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.17
+
+- Each question in the fleet pane, and the one above the prompt, now says where Autopilot is
+  with it:
+  - **In line for Autopilot**: not checked yet.
+  - **Autopilot is checking**, with a moving indicator and the step it is on, such as "reading
+    the checks of pull request app#7".
+  - **Autopilot is waiting**, with the condition that is not met, when it checks again and when
+    the question comes to you.
+  - **Not handled by Autopilot**, with the reason: the rule that keeps it for you, no rule, a
+    deputy or repository your policy does not watch, or Autopilot paused or off.
+- The strip counts the open questions: checking, in line, waiting on a condition, for you.
+- A session that stands by shows the same status, read from the session that runs Autopilot.
+- When your own merge bar does not hold, the status says which part is missing.
+- A long check stays with the session that started it. Before, another session could take
+  Autopilot over after 90 seconds and start the same check again.
+- The strip no longer says "Autopilot is off" during a session's first check.
+
 ## 0.7.16
 
 - New skill `decision-brief`: when Claude needs several answers from you, it builds one page

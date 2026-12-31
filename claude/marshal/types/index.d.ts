@@ -148,6 +148,21 @@ export type AutopilotEntry = {
   expiresInMin: number
 }
 
+// Where Autopilot is with one open question, as its card shows it.
+export type AutopilotAsk = {
+  // queued: not looked at yet. checking: being decided now. waiting: a
+  // condition does not hold yet; it is checked again. yours: not handled,
+  // the person answers. closed: already answered by someone else.
+  phase: 'queued' | 'checking' | 'waiting' | 'yours' | 'would_answer' | 'answered' | 'closed'
+  // The step now (checking), the condition (waiting), why not (yours), or
+  // the answer (would_answer, answered).
+  text: string
+  // Waiting only, ms since the epoch: the next check, and when the question
+  // goes to the person if the condition still does not hold.
+  nextAt?: number
+  yoursAt?: number
+}
+
 // The strip's state: on (any mode), paused, or off (stopped, no policy, an
 // invalid policy). The mode is never drawn in the strip.
 export type AutopilotView = {
@@ -160,6 +175,8 @@ export type AutopilotView = {
   recent: AutopilotEntry[]
   // Asks Autopilot handed to the person that are still open.
   waiting: AutopilotEntry[]
+  // Each open question's status, by "<server> <ask id>".
+  asks: Record<string, AutopilotAsk>
   // When the policy file last changed (ms since the epoch); 0 when unknown.
   policyChangedAt: number
   // Another session on this machine runs Autopilot; this one stands by.

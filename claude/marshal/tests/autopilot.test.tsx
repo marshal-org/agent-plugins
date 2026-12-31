@@ -33,6 +33,8 @@ import {
   type AskFixture,
 } from './fixtures'
 
+import { readWords } from '../hooks/autopilot-progress'
+
 export const HOME = '/home/p'
 export const DATA = `${HOME}/.claude/plugins/data/marshal-marshal/autopilot`
 export const POLICY = `${DATA}/policy.yaml`
@@ -2196,4 +2198,155 @@ test('MCP approval: a wrapped auto_choices that names only the deny keeps "Allow
   const w = mcpWorld(on, MCP_RULE(), () => decision({ gate: 'mcp_approval', rule_id: 'gmail-search-once', choice_index: 0 }), 'mcp', MCP_ASK, [apiWrap("Don't allow")])
   await start($, w)
   expect(w.answers().map(c => c.args.answer)).toEqual(["Don't allow"])
+})
+
+// ── Each question's status on its card ───────────────────────────────────────
+
+const ASKS_FILE = `${DATA}/asks.json`
+
+// The status line of one question, on its card or in the band.
+async function statusOf($: Engine, askId: string, surface: 'terminal' | 'desktop' = 'terminal'): Promise<string> {
+  const ui = await $.ui.mount({ ...FLEET, surface })
+  const checking = await ui.find({ type: 'Client', key: `ap:checking:card:${askId}` } as never)
+  const lead = checking ? shown(await ui.drawn({ in: `ap:checking:card:${askId}` })) : ''
+  const line = await ui.find({ key: `ap:ask:card:${askId}` } as never)
+  await ui.unmount()
+  return `${lead}${shown(line)}`
+}
+
+test('card status: a question handed to the person says why it is not handled', async ($, on) => {
+  const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine' }) }, model: () => decision({ gate: 'other', reasoning: '' }) })
+  await start($, w)
+  for (const surface of ['terminal', 'desktop'] as const) expect(await statusOf($, 'proceed', surface)).toContain('Not handled by Autopilot: no rule covers it')
+})
+
+test('card status: a condition not met yet is named, with the next check and when it goes to the person', async ($, on) => {
+  const w = world(on, {
+    asks: [expiring(PLAN, 24 * 60)],
+    files: { [POLICY]: policyYaml({ mode: 'cruise' }) },
+    model: () => reply({ gate: 'approve_plan', outcome: 'wait', reasoning: 'No review on the head yet' }),
+  })
+  await start($, w)
+  expect(await statusOf($, PLAN.ask_id)).toContain('Autopilot is waiting: No review on the head yet · checks again in 5 min · yours in 30 min if not')
+  await w.clock.advance(32 * 60_000)
+  expect(await statusOf($, PLAN.ask_id)).toMatch(/Not handled by Autopilot: waited \d+ min: No review on the head yet/)
+})
+
+test('card status: a merge bar that does not hold says which part, not only that it does not', async ($, on) => {
+  const merge = ROUTINE_ASKS[5]!
+  const w = mergeWorld(on, {
+    extra: 'merge_bar_words: at least two AI agents reviewed the PR',
+    model: () => withBar(decision({ gate: 'approve_merge', rule_id: 'preset.approve-merge', reasoning: 'Only one AI review on the head' }), false),
+  })
+  await start($, w)
+  expect(await statusOf($, merge.ask_id)).toContain('Autopilot is waiting: your merge bar is not met yet: Only one AI review on the head')
+})
+
+test('card status: while it decides, each step shows live, here and in a file for the other sessions; the rest are in line', async ($, on) => {
+  const second = { ...PROCEED, ask_id: 'second', run_id: 'run-second' }
+  // The model holds each reply until the test releases it.
+  const held: (() => void)[] = []
+  let arrived = () => {}
+  const w = world(on, {
+    asks: [PROCEED, second],
+    files: { [POLICY]: policyYaml({ mode: 'routine' }) },
+    gh: () => ({ stdout: '{}' }),
+    model: async (prompt, id) => {
+      if (id === 'proceed') await new Promise<void>(r => {
+        held.push(r)
+        arrived()
+      })
+      if (id === 'proceed' && !prompt.includes('READS SO FAR')) return reply({ read: { tool: 'pr', args: { repo: 'acme-org/app', number: 7 } } })
+      return byKind([PROCEED, second])(prompt, id)
+    },
+  })
+  const asking = async (n: number) => {
+    while (held.length < n) await new Promise<void>(r => (arrived = r))
+    expect(held).toHaveLength(n)
+  }
+  const started = start($, w)
+  await asking(1)
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: reading the question/)
+  expect(await statusOf($, 'second')).toContain('In line for Autopilot')
+  // Also on a session's first check, and counted at the top of the strip.
+  const ui = await $.ui.mount({ ...FLEET, surface: 'terminal' })
+  expect(shown(await ui.drawn({ in: 'ap:indicator' }))).toContain('Autopilot is on')
+  expect(await ui.find({ type: 'Text', text: /1 checking · 1 in line/ })).toBeDefined()
+  await ui.unmount()
+  held[0]!()
+  await asking(2)
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: deciding on what it read/)
+  expect(JSON.parse(w.files.get(ASKS_FILE)!.text).asks[`${SERVER} proceed`]).toEqual({ phase: 'checking', text: 'deciding on what it read' })
+  held[1]!()
+  await started
+  await w.clock.advance(1000)
+  // Both steps of the read were published, the read itself too.
+  expect(w.runs.some(r => r.argv[4] === ASKS_FILE && (r.stdin ?? '').includes('reading pull request app#7'))).toBe(true)
+  expect(w.files.get(ASKS_FILE)?.mode).toBe('0600')
+  expect(await statusOf($, 'proceed')).toContain('Autopilot answered "Proceed"')
+})
+
+test('card status: a session that stands by shows what the leading session shares, and never another session\'s file', async ($, on) => {
+  const lock = JSON.stringify({ id: 'other-load', at: NOW, pid: '777', name: 'release-train' })
+  const asks = { [`${SERVER} proceed`]: { phase: 'checking', text: 'reading pull request app#7' } }
+  const w = world(on, {
+    asks: [PROCEED],
+    pid: '4242',
+    files: { [POLICY]: policyYaml({ mode: 'routine' }), [`${DATA}/leader.json`]: lock, [ASKS_FILE]: JSON.stringify({ id: 'other-load', asks }) },
+  })
+  await start($, w)
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: reading pull request app#7/)
+  expect(JSON.parse(w.files.get(ASKS_FILE)!.text).id).toBe('other-load')
+  w.files.set(ASKS_FILE, { text: JSON.stringify({ id: 'gone', asks }), mtime: NOW, mode: '0600' })
+  await w.clock.advance(20_000)
+  expect(await statusOf($, 'proceed')).toBe('')
+})
+
+test('card status: a deputy the policy does not watch, and a paused Autopilot, say so; no policy says nothing', async ($, on) => {
+  const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine', extra: 'watch:\n  deputies: [someone-else]' }) } })
+  await start($, w)
+  expect(w.prompts).toHaveLength(0)
+  expect(await statusOf($, 'proceed')).toMatch(/Not handled by Autopilot: your policy does not watch the \S+ deputy/)
+  const ui = await $.ui.mount({ ...FLEET, surface: 'terminal' })
+  await ui.press({ key: 'ap:pause' })
+  await ui.unmount()
+  expect(await statusOf($, 'proceed')).toContain('Not handled by Autopilot: it is paused')
+  w.files.delete(POLICY)
+  await w.clock.advance(20_000)
+  expect(await statusOf($, 'proceed')).toBe('')
+})
+
+test('a long check renews the lock at each step, so no other session takes it over halfway', async ($, on) => {
+  const lock = `${DATA}/leader.json`
+  const at: number[] = []
+  let w!: World
+  w = world(on, {
+    asks: [PROCEED],
+    files: { [POLICY]: policyYaml({ mode: 'routine' }) },
+    gh: () => ({ stdout: '{}' }),
+    model: async (prompt, id) => {
+      at.push(JSON.parse(w.files.get(lock)!.text).at)
+      if (prompt.includes('READS SO FAR')) return byKind([PROCEED])(prompt, id)
+      await w.clock.advance(60_000)
+      return reply({ read: { tool: 'pr', args: { repo: 'acme-org/app', number: 7 } } })
+    },
+  })
+  await start($, w)
+  await w.clock.advance(60_000)
+  expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(60_000)
+})
+
+test('a read shows only well-formed names from the model', () => {
+  expect(readWords({ tool: 'pr_checks', args: { repo: 'acme-org/app', number: 7 } })).toBe('reading the checks of pull request app#7')
+  expect(readWords({ tool: 'pr', args: { repo: 'x y\n"', number: 'z' } })).toBe('reading pull request')
+  expect(readWords({ tool: 'file', args: { path: 'docs/specs/a/spec.md' } })).toBe('reading spec.md')
+  expect(readWords({ tool: 'file', args: { path: 'a b' } })).toBe('reading a file')
+})
+
+test('the question above the prompt says where Autopilot is with it too', async ($, on) => {
+  const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine' }) }, model: () => decision({ gate: 'other', reasoning: '' }) })
+  await start($, w)
+  const band = await $.ui.mount({ plugin: 'marshal', surface: 'terminal', component: 'AbovePrompt', props: { bodyColumns: 80, hasSurvey: false } } as never)
+  expect(await band.find({ type: 'Text', text: /Not handled by Autopilot: no rule covers it/ })).toBeDefined()
+  await band.unmount()
 })

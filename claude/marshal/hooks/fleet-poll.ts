@@ -8,7 +8,7 @@ import { versions } from './version'
 import { buildCell, changes, cut, errorCell, prsFrom, resultJson, savedAnswerPath, statusLine, toRun } from './fleet-model'
 
 const fleetAtom = atom({ plugin: 'marshal', key: 'fleet' } as const, EMPTY_FLEET, { shape: 'fleet-1' })
-const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-1' })
+const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-2' })
 const answeringAtom = atom({ plugin: 'marshal', key: 'answering' } as const, null as Answering)
 
 // Call a Marshal tool and parse its JSON answer. An answer over Claude Code's

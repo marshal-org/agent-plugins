@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { AutopilotEntry, AutopilotUi, AutopilotView } from '../types'
+import type { AutopilotAsk, AutopilotEntry, AutopilotUi, AutopilotView } from '../types'
 import { EMPTY_FLEET, type Kit } from './atoms'
 import { EMPTY_AUTOPILOT, claimLead } from './autopilot-engine'
 import { loadPolicy, savePolicy, type Policy } from './autopilot-policy'
+import { askKey } from './autopilot-progress'
 import { age, cut, runUrl } from './fleet-model'
 
 // The Autopilot strip at the top of the fleet pane: "Autopilot is on" with a
@@ -12,7 +13,7 @@ import { age, cut, runUrl } from './fleet-model'
 // with their rule, what waits on the person, and the keys p pause, s stop,
 // e explain, o open run.
 
-const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-1' })
+const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-2' })
 const uiAtom = atom({ plugin: 'marshal', key: 'autopilotUi' } as const, { selected: '', explaining: false } as AutopilotUi)
 const fleetAtom = atom({ plugin: 'marshal', key: 'fleet' } as const, EMPTY_FLEET, { shape: 'fleet-1' })
 
@@ -129,6 +130,78 @@ const LOOK: Record<string, { glyph: string; color?: string; words: string }> = {
   cared: { glyph: '↻', color: 'suggestion', words: 'took care' },
 }
 
+const mins = (at: number, now: number) => Math.max(1, Math.ceil((at - now) / 60_000))
+
+// A question's Autopilot status in words. Undefined when there is nothing to
+// say: no Autopilot here, or the session that runs it does not share.
+export function askStatus(v: AutopilotView, server: string, askId: string, now: number): { phase: AutopilotAsk['phase'] | 'stopped'; glyph: string; color?: string; lead: string; rest: string } | undefined {
+  // No policy: this person does not use Autopilot. A broken one is told.
+  if (v.mode === '' && !v.reason.startsWith('the policy')) return undefined
+  if (v.state !== 'on') return { phase: 'stopped', glyph: '‖', color: 'warning', lead: 'Not handled by Autopilot', rest: v.state === 'paused' ? (v.reason ? `it ${cut(v.reason, 200)}` : 'it is paused') : v.mode === '' ? 'its policy cannot be read' : 'it is off' }
+  const s = v.asks[askKey(server, askId)]
+  if (!s) return undefined
+  const text = cut(s.text, 300)
+  switch (s.phase) {
+    case 'queued':
+      return { phase: s.phase, glyph: '◌', color: 'suggestion', lead: 'In line for Autopilot', rest: 'not checked yet' }
+    case 'checking':
+      return { phase: s.phase, glyph: '◆', color: 'success', lead: 'Autopilot is checking', rest: text }
+    case 'waiting': {
+      const next = s.nextAt === undefined ? '' : s.nextAt <= now ? ' · checks again now' : ` · checks again in ${mins(s.nextAt, now)} min`
+      const yours = s.yoursAt === undefined ? '' : ` · yours in ${mins(s.yoursAt, now)} min if not`
+      return { phase: s.phase, glyph: '◌', color: 'suggestion', lead: 'Autopilot is waiting', rest: `${text}${next}${yours}` }
+    }
+    case 'would_answer':
+      return { phase: s.phase, glyph: '◇', color: 'suggestion', lead: `Autopilot would answer "${text}"`, rest: 'not sent, so it is yours' }
+    case 'answered':
+      return { phase: s.phase, glyph: '✓', color: 'success', lead: `Autopilot answered "${text}"`, rest: '' }
+    case 'closed':
+      return { phase: s.phase, glyph: '–', lead: 'Already answered', rest: text }
+    case 'yours':
+      return { phase: s.phase, glyph: '◆', color: 'warning', lead: 'Not handled by Autopilot', rest: text }
+  }
+}
+
+// The open questions by where Autopilot is with them: "1 checking · 2 waiting".
+function askCounts(v: AutopilotView): string {
+  const all = Object.values(v.asks)
+  const count = (words: string, ...phases: AutopilotAsk['phase'][]) => {
+    const n = all.filter(s => phases.includes(s.phase)).length
+    return n > 0 ? `${n} ${words}` : ''
+  }
+  return [count('checking', 'checking'), count('in line', 'queued'), count('waiting on a condition', 'waiting'), count('for you', 'yours', 'would_answer')].filter(Boolean).join(' · ')
+}
+
+// The status line of one question, for its card and the band. While
+// Autopilot checks it the line moves, like the strip's own indicator.
+export function askLine(kit: Kit, v: AutopilotView, server: string, askId: string, now: number, place: 'card' | 'band') {
+  const { Box, Text, Client } = kit
+  const s = askStatus(v, server, askId, now)
+  if (!s) return undefined
+  const rest = s.rest ? `: ${s.rest}` : ''
+  const wrap = place === 'band' ? 'truncate-end' : 'wrap'
+  if (s.phase === 'checking' && Client) {
+    return (
+      <Box key={`ap:ask:${place}:${askId}`} flexDirection="row">
+        <Box flexShrink={0}>
+          <Client key={`ap:checking:${place}:${askId}`} module="./autopilot-indicator.tsx" props={{ label: s.lead }} />
+        </Box>
+        <Box flexShrink={1}>
+          <Text wrap={wrap}>{rest}</Text>
+        </Box>
+      </Box>
+    )
+  }
+  return (
+    <Box key={`ap:ask:${place}:${askId}`}>
+      <Text wrap={wrap}>
+        <Text color={s.color} bold>{`${s.glyph} ${s.lead}`}</Text>
+        {rest}
+      </Text>
+    </Box>
+  )
+}
+
 function row(kit: Kit, $: EngineInterface, e: AutopilotEntry, isSelected: boolean) {
   const { Button, Text } = kit
   const l = LOOK[e.outcome] ?? LOOK.notified!
@@ -217,6 +290,7 @@ export async function renderStrip($: EngineInterface, kit: Kit, now: number) {
     )
   const hasPolicy = !(v.state === 'off' && v.reason.startsWith('the policy'))
   const mode = modeName(v.mode)
+  const counts = v.state === 'on' ? askCounts(v) : ''
   return (
     <Box key="ap" flexDirection="column" borderStyle="round" borderColor={v.state === 'on' ? 'success' : v.state === 'paused' ? 'warning' : 'inactive'} paddingX={1} marginTop={1}>
       <Box flexDirection="row" justifyContent="space-between">
@@ -246,6 +320,7 @@ export async function renderStrip($: EngineInterface, kit: Kit, now: number) {
           {v.reason}
         </Text>
       )}
+      {counts !== '' && <Text key="ap:counts">{counts}</Text>}
       {v.recent.length > 0 && <Text dimColor>LATEST</Text>}
       {v.recent.map(e => row(kit, $, e, e.askId === selected?.askId))}
       {v.waiting.length > 0 && (

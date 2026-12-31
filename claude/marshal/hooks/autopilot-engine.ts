@@ -1,9 +1,10 @@
 import { atom, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { AutopilotEntry, AutopilotOutcome, AutopilotView, Fleet, FleetAsk, FleetCell, FleetPr, FleetRun } from '../types'
+import type { AutopilotAsk, AutopilotEntry, AutopilotOutcome, AutopilotView, Fleet, FleetAsk, FleetCell, FleetPr, FleetRun } from '../types'
 import { decide, type AskInput, type Verdict } from './autopilot-decide'
 import { IN_PROGRESS_WAIT_MS, LOG_READ_TRIES, PR_REREAD_MS, PRS_PER_CYCLE, failureHash, isNeedsSummary, jobKey, newPrWatch, nudgeText, readFailedLog, readRollup, redact, tailOf, watch, type PrWatch } from './autopilot-checks'
+import { askKey, readShared, settled, share } from './autopilot-progress'
 import { mergeBar, prFiles } from './autopilot-github'
 import { dataDir, readText, writePrivate } from './autopilot-files'
 import { journal, loadJournal, record, recentEntries, seen, type JournalEntry } from './autopilot-journal'
@@ -26,9 +27,9 @@ import { isNewer, readCurrent, versions } from './version'
 // the asks against its journal and wakes the model only for an ask it has
 // never decided. A quiet poll makes no model call.
 
-export const EMPTY_AUTOPILOT: AutopilotView = { state: 'off', reason: '', mode: '', recent: [], waiting: [], policyChangedAt: 0 }
+export const EMPTY_AUTOPILOT: AutopilotView = { state: 'off', reason: '', mode: '', recent: [], waiting: [], asks: {}, policyChangedAt: 0 }
 
-const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-1' })
+const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-2' })
 
 // Per server: what Autopilot learned from its tool listing.
 export type ApCell = {
@@ -64,6 +65,10 @@ export const ap = {
   sessionId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
   // Asks whose run Autopilot already messaged: at most one message per ask.
   messagedAsks: new Set<string>(),
+  // Each open question's status, and the last one shared with the other
+  // sessions (as JSON; '' before the first).
+  asks: {} as Record<string, AutopilotAsk>,
+  sharedAsks: '',
   // This session stood by on the last cycle (another session led).
   standby: false,
   // This session (whoAmI) and, while it stands by, the one that leads.
@@ -261,6 +266,8 @@ export async function leaderNow($: EngineInterface): Promise<{ here: boolean; wo
 
 export function resetEngine(): void {
   ap.paneAnswers.clear()
+  ap.asks = {}
+  ap.sharedAsks = ''
   ap.lastCycleAt = 0
 }
 
@@ -326,6 +333,59 @@ function entryOf(e: JournalEntry): AutopilotEntry {
 
 async function setView($: EngineInterface, v: AutopilotView): Promise<void> {
   await update($, autopilotAtom, () => v)
+}
+
+// Show the questions' statuses now, here and in the sessions that stand by.
+async function publishAsks($: EngineInterface): Promise<void> {
+  const asks = { ...ap.asks }
+  await update($, autopilotAtom, v => ({ ...v, asks }))
+  if (ap.spaceHosted) return
+  const text = JSON.stringify(asks)
+  if (text === ap.sharedAsks || (ap.sharedAsks === '' && text === '{}')) return
+  // Moved to another session meanwhile: the file is that one's now.
+  if (!(await stillLeads($))) return
+  ap.sharedAsks = text
+  await share($, ap.sessionId, asks)
+}
+
+async function step($: EngineInterface, cell: FleetCell, a: FleetAsk, text: string): Promise<void> {
+  // A check can outlast the lock (LEAD_STALE_MS): renew it, so no session
+  // that stands by takes over halfway and starts the same check again.
+  if (!ap.spaceHosted && (await stillLeads($))) await leads($, await $.clock.now())
+  ap.asks[askKey(cell.server, a.askId)] = { phase: 'checking', text }
+  await publishAsks($)
+}
+
+// Why Autopilot does not look at a question at all; '' when it does.
+function unwatched(policy: Policy, cell: FleetCell, a: FleetAsk): string {
+  if (!policy.servers.map(toolSpelling).includes(cell.server)) return 'your policy does not watch this server'
+  if (policy.watchDeputies.length && !policy.watchDeputies.includes(a.deputy)) return `your policy does not watch the ${a.deputy || 'unnamed'} deputy`
+  // Only runs whose pull requests are in a watched repository; a run with
+  // none known is not watched (the person hears of it as without Autopilot).
+  if (policy.watchRepos.length && !runRepos(cell, a.runId).some(r => policy.watchRepos.includes(r))) return 'the run has no pull request in a repository your policy watches'
+  return ''
+}
+
+// Every open question's status between decisions, from the journal.
+function restingAsks(policy: Policy, fleet: Fleet, now: number): Record<string, AutopilotAsk> {
+  const out: Record<string, AutopilotAsk> = {}
+  for (const cell of fleet.cells) for (const a of cell.asks) out[askKey(cell.server, a.askId)] = restingAsk(policy, cell, a, now)
+  return out
+}
+
+function restingAsk(policy: Policy, cell: FleetCell, a: FleetAsk, now: number): AutopilotAsk {
+  const why = unwatched(policy, cell, a)
+  if (why) return { phase: 'yours', text: why }
+  const left = expiresInMin(a, now)
+  const j = seen(a.askId)
+  if (!j) {
+    if (left !== undefined && left <= 0) return { phase: 'yours', text: 'it expired before Autopilot could decide it' }
+    if (policy.limits.answersPerCycle === 0) return { phase: 'yours', text: 'your policy lets Autopilot decide 0 questions per check' }
+    return { phase: 'queued', text: '' }
+  }
+  const waited = (j.waiting_since ?? j.at) + WAIT_MAX_MS
+  const nearExpiry = left === undefined ? Infinity : now + (left - policy.limits.expiryMinutes) * 60_000
+  return settled(j, { nextAt: j.at + RECHECK_MS, yoursAt: Math.min(waited, nearExpiry) })
 }
 
 function ruleText(rules: readonly Rule[], id: string, c: Cycle): string {
@@ -563,6 +623,7 @@ async function holdBack($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetA
 const WAITABLE = /required checks not passing|unresolved|required reviews are not given|is a draft|moved while it was checked|could not read/
 
 async function decideOne($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, apc: ApCell): Promise<void> {
+  await step($, cell, a, 'reading the question')
   const { input, read, prs } = await gather($, c, cell, a, apc)
   if (read.status && !OPEN.has(read.status)) {
     await record($, entry(c, cell, a, 'answered_elsewhere', { reason: `already ${read.status}${read.respondedBy ? ` by ${read.respondedBy}` : ''}` }))
@@ -595,6 +656,7 @@ async function decideOne($: EngineInterface, c: Cycle, cell: FleetCell, a: Fleet
     components: c.policy.components,
     decisions,
     mode: c.policy.mode,
+    onStep: text => step($, cell, a, text),
     mergeBarWords: c.policy.mergeBar ? c.policy.mergeBarWords : '',
     // In a space the asks are its children's: reads stay off there.
     ...(!apc.hasChildAsks && { read: readCtx }),
@@ -622,6 +684,8 @@ async function decideOne($: EngineInterface, c: Cycle, cell: FleetCell, a: Fleet
     await record($, entry(c, cell, asked, 'would_answer', verdict))
     return
   }
+  if (verdict.gate === 'approve_merge') await step($, cell, a, "checking the repository's merge bar")
+  if (verdict.gate === 'resume') await step($, cell, a, 'checking the server has room')
   const why = await holdBack($, c, cell, a, verdict, apc, prs)
   if (why) {
     // A bar that can still be met (checks running, threads open, reviews
@@ -634,6 +698,7 @@ async function decideOne($: EngineInterface, c: Cycle, cell: FleetCell, a: Fleet
     notify(c, a, why)
     return
   }
+  await step($, cell, a, 'sending its answer')
   await act($, c, cell, asked, verdict, apc)
 }
 
@@ -703,7 +768,8 @@ async function deliver($: EngineInterface, c: Cycle, desktop: boolean): Promise<
   }
 }
 
-async function view($: EngineInterface, state: AutopilotView['state'], reason: string, mode: string, mtime: number, fleet: Fleet): Promise<void> {
+async function view($: EngineInterface, state: AutopilotView['state'], reason: string, policy: Policy, mtime: number, fleet: Fleet): Promise<void> {
+  ap.asks = restingAsks(policy, fleet, await $.clock.now())
   const open = new Set(fleet.cells.flatMap(c => c.asks.map(a => `${c.server} ${a.askId}`)))
   const all = recentEntries(200)
   const nudges = journal.checks
@@ -718,7 +784,8 @@ async function view($: EngineInterface, state: AutopilotView['state'], reason: s
     .filter(e => (e.outcome === 'notified' || e.outcome === 'escalated' || e.outcome === 'refused') && open.has(`${e.server} ${e.ask_id}`))
     .slice(0, 6)
     .map(entryOf)
-  await setView($, { state, reason, mode, recent, waiting, policyChangedAt: mtime })
+  await setView($, { state, reason, mode: policy.mode, recent, waiting, asks: { ...ap.asks }, policyChangedAt: mtime })
+  await publishAsks($)
 }
 
 function checkEntry(c: Cycle, w: PrWatch, label: string, outcome: AutopilotOutcome, check: string, reason: string, extra: Partial<JournalEntry> = {}): JournalEntry {
@@ -1095,23 +1162,28 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
   // it writes is read again when this session takes over.
   if (!ap.spaceHosted && !(await leads($, now))) {
     ap.standby = true
-    await setView($, { ...EMPTY_AUTOPILOT, state: policy.enabled ? (policy.paused ? 'paused' : 'on') : 'off', reason: `runs in another Claude Code session, ${ap.leader ? leaderWords(ap.leader, (await $.env.get('HOME')) ?? '') : 'on this machine'}; this one stands by`, mode: policy.mode, standby: true })
+    const asks = await readShared($, ap.leader?.id ?? '')
+    await setView($, { ...EMPTY_AUTOPILOT, ...(asks && { asks }), state: policy.enabled ? (policy.paused ? 'paused' : 'on') : 'off', reason: `runs in another Claude Code session, ${ap.leader ? leaderWords(ap.leader, (await $.env.get('HOME')) ?? '') : 'on this machine'}; this one stands by`, mode: policy.mode, standby: true })
     return handled
   }
   if (ap.standby) {
     // Taking over: read the journal again, with what the other session wrote.
     ap.standby = false
+    ap.sharedAsks = ''
     journal.loaded = false
     journal.byAsk.clear()
     journal.checks = []
   }
   await loadJournal($, now, policy.limits.journalDays)
   if (!policy.enabled) {
-    await view($, 'off', 'stopped. Press s or ask Claude to turn Marshal Autopilot on.', policy.mode, loaded.mtime, input.next)
+    await view($, 'off', 'stopped. Press s or ask Claude to turn Marshal Autopilot on.', policy, loaded.mtime, input.next)
     return handled
   }
   const { overlay, error } = await loadOverlay($, policy)
   const c: Cycle = { now, policy, mtime: loaded.mtime, overlay, rules: activeRules(policy, overlay), notices: [], handled }
+  // Before the first decision, which can take minutes: what is in line, and
+  // what is not Autopilot's.
+  if (!policy.paused && !error) await view($, 'on', '', policy, loaded.mtime, input.next)
   const watched = new Set(policy.servers.map(toolSpelling))
   const cells = input.next.cells.filter(cell => watched.has(cell.server) && !cell.error)
   for (const cell of cells) {
@@ -1119,7 +1191,7 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
     await captureAnswers($, c, input.prev.cells.find(p => p.server === cell.server), cell, apc)
   }
   if (policy.paused) {
-    await view($, 'paused', '', policy.mode, loaded.mtime, input.next)
+    await view($, 'paused', '', policy, loaded.mtime, input.next)
     await deliver($, c, input.desktop && policy.notifyDesktop)
     return handled
   }
@@ -1128,7 +1200,7 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
   // what the train meant to keep, so nothing is answered (as when paused:
   // the fleet tells the person of each question) until it is fixed.
   if (error) {
-    await view($, 'paused', `answers nothing until the train overlay is fixed or the train is ended: ${error}`, policy.mode, loaded.mtime, input.next)
+    await view($, 'paused', `answers nothing until the train overlay is fixed or the train is ended: ${error}`, policy, loaded.mtime, input.next)
     await deliver($, c, input.desktop && policy.notifyDesktop)
     return handled
   }
@@ -1136,11 +1208,7 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
     const apc = input.cells.find(x => x.server === cell.server) ?? { server: cell.server, hasVia: false, hasInboxGet: false, hasQueue: false, hasMessage: false }
     const fresh: FleetAsk[] = []
     for (const a of cell.asks) {
-      if (policy.watchDeputies.length && !policy.watchDeputies.includes(a.deputy)) continue
-      // Only runs whose pull requests are in a watched repository; a run
-      // with none known is not watched (the person hears of it as without
-      // Autopilot).
-      if (policy.watchRepos.length && !runRepos(cell, a.runId).some(r => policy.watchRepos.includes(r))) continue
+      if (unwatched(policy, cell, a)) continue
       const left = expiresInMin(a, now)
       const j = seen(a.askId)
       if (j && j.outcome === 'waiting') {
@@ -1203,6 +1271,8 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
         notify(c, a, 'it could not decide')
         handled.add(a.askId)
       }
+      ap.asks[askKey(cell.server, a.askId)] = restingAsk(policy, cell, a, now)
+      await publishAsks($)
     }
   }
   for (const cell of cells) {
@@ -1219,7 +1289,7 @@ export async function autopilotCycle($: EngineInterface, input: CycleInput): Pro
     }
   }
   await deliver($, c, input.desktop && policy.notifyDesktop)
-  await view($, 'on', error, policy.mode, loaded.mtime, input.next)
+  await view($, 'on', error, policy, loaded.mtime, input.next)
   ap.lastCycleAt = now
   return handled
 }

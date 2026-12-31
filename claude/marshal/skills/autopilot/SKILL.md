@@ -17,6 +17,8 @@ running runs' pull request checks and takes care of runs: adds time before a run
 resumes a run that failed with an open pull request (once). It never stops a run. The
 fleet pane (`/marshal-fleet`) shows a strip that says "Autopilot is on" and its mode, what it
 answered and why, what it waits on, and what waits on the person.
+Each open question's card says where Autopilot is with it: in line, being checked (and the step),
+waiting (the condition, the next check, when it goes to the person), or not handled and why.
 
 You work through the plugin's own tools, `mcp__marshal__autopilot_*`. Load them with ToolSearch.
 If they are not listed, Autopilot is not available here (it needs Claude Code with the Marshal

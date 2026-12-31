@@ -1,15 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Answering, FleetAsk, FleetCell, FleetPr, FleetQueued, FleetRun } from '../types'
+import type { Answering, AutopilotView, FleetAsk, FleetCell, FleetPr, FleetQueued, FleetRun } from '../types'
 import { EMPTY_FLEET, type Kit } from './atoms'
 import { age, costLabel, cut, prLabel, runUrl, totals } from './fleet-model'
 import { answerAsk, clearRun } from './fleet-poll'
-import { renderStrip } from './autopilot-strip'
+import { EMPTY_AUTOPILOT } from './autopilot-engine'
+import { askLine, renderStrip } from './autopilot-strip'
 import { mod, poll } from './state'
 import { pluginVersion } from './version-view'
 
 const fleetAtom = atom({ plugin: 'marshal', key: 'fleet' } as const, EMPTY_FLEET, { shape: 'fleet-1' })
+const autopilotAtom = atom({ plugin: 'marshal', key: 'autopilot' } as const, EMPTY_AUTOPILOT, { shape: 'autopilot-2' })
 const answeringAtom = atom({ plugin: 'marshal', key: 'answering' } as const, null as Answering)
 
 export async function sendAnswer($: EngineInterface, server: string, askId: string, answer: string): Promise<void> {
@@ -301,7 +303,7 @@ function link(kit: Kit, href: string, text: string) {
 
 // An ask: an amber card with the question and one button per answer. No
 // hotkeys on purpose: an answer can merge a PR, so it takes a deliberate press.
-function askCard($: EngineInterface, kit: Kit, answering: Answering, cell: FleetCell, a: FleetAsk) {
+function askCard($: EngineInterface, kit: Kit, now: number, autopilot: AutopilotView, answering: Answering, cell: FleetCell, a: FleetAsk) {
   const { Box, Text, Button, Input, Link, Markdown } = kit
   const isAnswering = answering?.askId === a.askId && answering.server === cell.server
   const question = cut(a.question || '(no question text)', 1200)
@@ -322,6 +324,7 @@ function askCard($: EngineInterface, kit: Kit, answering: Answering, cell: Fleet
           </Box>
         )}
       </Box>
+      {askLine(kit, autopilot, cell.server, a.askId, now, 'card')}
       {askSource(a) !== '' && (
         <Text dimColor wrap="truncate-end">
           from {link(kit, href, askSource(a))}
@@ -381,6 +384,7 @@ export async function renderFleet($: EngineInterface, kit: Kit, width: number, p
     return Progress ? <Progress label="Reading Marshal" /> : <Text dimColor>Reading Marshal…</Text>
   }
   const answering = await read($, answeringAtom)
+  const autopilot = await read($, autopilotAtom)
   const now = await $.clock.now()
   const t = totals(fleet)
   const updated = age(new Date(fleet.polledAt).toISOString(), now)
@@ -405,7 +409,7 @@ export async function renderFleet($: EngineInterface, kit: Kit, width: number, p
             </Box>
           )}
           {cell.asks.length > 0 && section(kit, 'Needs you', cell.asks.length, 'warning')}
-          {cell.asks.map(a => askCard($, kit, answering, cell, a))}
+          {cell.asks.map(a => askCard($, kit, now, autopilot, answering, cell, a))}
           {cell.attention.length > 0 && section(kit, 'Failed or parked', cell.attention.length, 'error')}
           {cell.attention.map(r => runRow($, kit, now, cell, r, true))}
           {section(kit, 'Running', cell.active.length)}
@@ -441,6 +445,7 @@ export async function renderAskBand($: EngineInterface, kit: Kit, width: number)
   if (!cell || !a) return undefined
   const href = runUrl(cell, a.runId)
   const more = fleet.cells.reduce((n, c) => n + c.asks.length, 0) - 1
+  const status = askLine(kit, await read($, autopilotAtom), cell.server, a.askId, await $.clock.now(), 'band')
   const lead = `◆ ${a.deputy || 'A run'}${a.runTitle ? ` (${cut(a.runTitle, 40)})` : ''} asks`
   return (
     <Box flexDirection="column">
@@ -454,6 +459,7 @@ export async function renderAskBand($: EngineInterface, kit: Kit, width: number)
           <Text wrap="truncate-end">{cut(flat(a.question || '(no question text)'), Math.max(20, width))}</Text>
         </Box>
       </Box>
+      {status !== undefined && <Box paddingLeft={2}>{status}</Box>}
       {/* Wraps as a whole: "open run" and the note never shrink into a column of pieces. */}
       <Box flexDirection="row" gap={1} paddingLeft={2} flexWrap="wrap">
         {a.choices.slice(0, 3).map((c, i) => (
