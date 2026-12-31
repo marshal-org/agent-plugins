@@ -18,7 +18,7 @@ resumes a run that failed with an open pull request (once). It never stops a run
 fleet pane (`/marshal-fleet`) shows a strip that says "Autopilot is on" and its mode, what it
 answered and why, what it waits on, and what waits on the person.
 Each open question's card says where Autopilot is with it: in line, being checked (and the step),
-waiting (the condition, the next check, when it goes to the person), or not handled and why.
+waiting (the condition, the next check, when it goes to the person), or left to the person and why.
 
 You work through the plugin's own tools, `mcp__marshal__autopilot_*`. Load them with ToolSearch.
 If they are not listed, Autopilot is not available here (it needs Claude Code with the Marshal
@@ -41,7 +41,8 @@ and `problem` when something is wrong. Show the person:
   approving a merge only when the merge bar is on, the person's own bar (their words, such as
   "at least two AI agents reviewed the PR") is verified on the head, and the pull request meets
   the repository's own required checks and reviews with no open review threads. The run
-  merges, never Autopilot.
+  merges, never Autopilot. A run that asks the person to press merge for a pull request they
+  already approved is told to merge it itself.
 - **Run care** (Routine and Cruise; Shadow only writes what it would do): more time before a run
   runs out, and a run that failed with an open pull request resumed once. Autopilot never stops
   a run. A second failure goes to the person.

@@ -37,7 +37,9 @@ export type Bar = { ok: true; head: string } | { ok: false; reason: string }
 // The repository's own merge bar at the PR's current head: its required
 // checks pass, its required reviews are given, no review thread is open.
 // Anything unreadable fails the bar.
-export async function mergeBar($: EngineInterface, repo: string, number: number): Promise<Bar> {
+// threads: false leaves open threads out, for a merge the person already
+// approved with them open.
+export async function mergeBar($: EngineInterface, repo: string, number: number, opts: { threads: boolean } = { threads: true }): Promise<Bar> {
   if (!REPO.test(repo) || !(number > 0)) return { ok: false, reason: 'the pull request is unknown' }
   const view = await gh($, ['pr', 'view', String(number), '--repo', repo, '--json', 'headRefOid,reviewDecision,state,isDraft'])
   const v = view.ok ? (json(view.out) as { headRefOid?: string; reviewDecision?: string; state?: string; isDraft?: boolean } | undefined) : undefined
@@ -55,6 +57,7 @@ export async function mergeBar($: EngineInterface, repo: string, number: number)
   } else if (!/no required checks/i.test(`${checks.out} ${checks.err}`)) {
     return { ok: false, reason: `could not read ${repo}#${number}'s required checks with gh` }
   }
+  if (!opts.threads) return { ok: true, head: v.headRefOid }
   const [owner, name] = repo.split('/') as [string, string]
   const q = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewThreads(first:100){totalCount pageInfo{hasNextPage} nodes{isResolved}}}}}'
   const threads = await gh($, ['api', 'graphql', '-f', `query=${q}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${number}`])

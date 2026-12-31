@@ -134,31 +134,31 @@ const mins = (at: number, now: number) => Math.max(1, Math.ceil((at - now) / 60_
 
 // A question's Autopilot status in words. Undefined when there is nothing to
 // say: no Autopilot here, or the session that runs it does not share.
-export function askStatus(v: AutopilotView, server: string, askId: string, now: number): { phase: AutopilotAsk['phase'] | 'stopped'; glyph: string; color?: string; lead: string; rest: string } | undefined {
+export function askStatus(v: AutopilotView, server: string, askId: string, now: number): { phase: AutopilotAsk['phase'] | 'stopped'; lead: string; rest: string } | undefined {
   // No policy: this person does not use Autopilot. A broken one is told.
   if (v.mode === '' && !v.reason.startsWith('the policy')) return undefined
-  if (v.state !== 'on') return { phase: 'stopped', glyph: '‖', color: 'warning', lead: 'Not handled by Autopilot', rest: v.state === 'paused' ? (v.reason ? `it ${cut(v.reason, 200)}` : 'it is paused') : v.mode === '' ? 'its policy cannot be read' : 'it is off' }
+  if (v.state !== 'on') return { phase: 'stopped', lead: 'left to you', rest: v.state === 'paused' ? `Autopilot ${v.reason ? cut(v.reason, 200) : 'is paused'}` : v.mode === '' ? "Autopilot's policy cannot be read" : 'Autopilot is off' }
   const s = v.asks[askKey(server, askId)]
   if (!s) return undefined
   const text = cut(s.text, 300)
   switch (s.phase) {
     case 'queued':
-      return { phase: s.phase, glyph: '◌', color: 'suggestion', lead: 'In line for Autopilot', rest: 'not checked yet' }
+      return { phase: s.phase, lead: 'next for Autopilot', rest: '' }
     case 'checking':
-      return { phase: s.phase, glyph: '◆', color: 'success', lead: 'Autopilot is checking', rest: text }
+      return { phase: s.phase, lead: 'Autopilot checking', rest: text }
     case 'waiting': {
       const next = s.nextAt === undefined ? '' : s.nextAt <= now ? ' · checks again now' : ` · checks again in ${mins(s.nextAt, now)} min`
       const yours = s.yoursAt === undefined ? '' : ` · yours in ${mins(s.yoursAt, now)} min if not`
-      return { phase: s.phase, glyph: '◌', color: 'suggestion', lead: 'Autopilot is waiting', rest: `${text}${next}${yours}` }
+      return { phase: s.phase, lead: 'Autopilot waiting', rest: `${text}${next}${yours}` }
     }
     case 'would_answer':
-      return { phase: s.phase, glyph: '◇', color: 'suggestion', lead: `Autopilot would answer "${text}"`, rest: 'not sent, so it is yours' }
+      return { phase: s.phase, lead: `Autopilot would answer "${text}"`, rest: 'not sent, so it is yours' }
     case 'answered':
-      return { phase: s.phase, glyph: '✓', color: 'success', lead: `Autopilot answered "${text}"`, rest: '' }
+      return { phase: s.phase, lead: `Autopilot answered "${text}"`, rest: '' }
     case 'closed':
-      return { phase: s.phase, glyph: '–', lead: 'Already answered', rest: text }
+      return { phase: s.phase, lead: 'already answered', rest: text }
     case 'yours':
-      return { phase: s.phase, glyph: '◆', color: 'warning', lead: 'Not handled by Autopilot', rest: text }
+      return { phase: s.phase, lead: 'left to you', rest: text }
   }
 }
 
@@ -172,32 +172,28 @@ function askCounts(v: AutopilotView): string {
   return [count('checking', 'checking'), count('in line', 'queued'), count('waiting on a condition', 'waiting'), count('for you', 'yours', 'would_answer')].filter(Boolean).join(' · ')
 }
 
-// The status line of one question, for its card and the band. While
-// Autopilot checks it the line moves, like the strip's own indicator.
+// One question's status, the continuation of its title: lighter than the
+// title and with no mark of its own, so it does not read as a second title.
+// While Autopilot checks the question it moves, like the strip's indicator.
 export function askLine(kit: Kit, v: AutopilotView, server: string, askId: string, now: number, place: 'card' | 'band') {
   const { Box, Text, Client } = kit
   const s = askStatus(v, server, askId, now)
   if (!s) return undefined
   const rest = s.rest ? `: ${s.rest}` : ''
   const wrap = place === 'band' ? 'truncate-end' : 'wrap'
-  if (s.phase === 'checking' && Client) {
-    return (
-      <Box key={`ap:ask:${place}:${askId}`} flexDirection="row">
+  const moves = s.phase === 'checking' && Client !== undefined
+  return (
+    <Box key={`ap:ask:${place}:${askId}`} flexDirection="row" flexShrink={1}>
+      {moves && Client && (
         <Box flexShrink={0}>
           <Client key={`ap:checking:${place}:${askId}`} module="./autopilot-indicator.tsx" props={{ label: s.lead }} />
         </Box>
-        <Box flexShrink={1}>
-          <Text wrap={wrap}>{rest}</Text>
-        </Box>
+      )}
+      <Box flexShrink={1}>
+        <Text wrap={wrap} italic dimColor>
+          {moves ? rest : `${s.lead}${rest}`}
+        </Text>
       </Box>
-    )
-  }
-  return (
-    <Box key={`ap:ask:${place}:${askId}`}>
-      <Text wrap={wrap}>
-        <Text color={s.color} bold>{`${s.glyph} ${s.lead}`}</Text>
-        {rest}
-      </Text>
     </Box>
   )
 }

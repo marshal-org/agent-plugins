@@ -308,15 +308,24 @@ function askCard($: EngineInterface, kit: Kit, now: number, autopilot: Autopilot
   const isAnswering = answering?.askId === a.askId && answering.server === cell.server
   const question = cut(a.question || '(no question text)', 1200)
   const rung = rungLabel(a.rung)
+  const status = askLine(kit, autopilot, cell.server, a.askId, now, 'card')
   const href = runUrl(cell, a.runId)
   return (
     <Box key={`ask:${a.askId}`} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
       <Box flexDirection="row" justifyContent="space-between">
         <Box flexDirection="row" gap={1} flexShrink={1}>
-          <Text bold color="warning">
-            {link(kit, href, `◆ ${a.deputy || 'A run'} asks`)}
-          </Text>
-          {rung !== '' && <Text dimColor>{rung}</Text>}
+          <Box flexShrink={0}>
+            <Text bold color="warning">
+              {link(kit, href, `◆ ${a.deputy || 'A run'} asks`)}
+            </Text>
+          </Box>
+          {rung !== '' && (
+            <Box flexShrink={0}>
+              <Text dimColor>{rung}</Text>
+            </Box>
+          )}
+          {status !== undefined && <Text dimColor>·</Text>}
+          {status}
         </Box>
         {href !== '' && Link && (
           <Box flexShrink={0} marginLeft={1}>
@@ -324,7 +333,6 @@ function askCard($: EngineInterface, kit: Kit, now: number, autopilot: Autopilot
           </Box>
         )}
       </Box>
-      {askLine(kit, autopilot, cell.server, a.askId, now, 'card')}
       {askSource(a) !== '' && (
         <Text dimColor wrap="truncate-end">
           from {link(kit, href, askSource(a))}

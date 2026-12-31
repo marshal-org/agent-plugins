@@ -3,6 +3,22 @@
 Each release of the `marshal` plugin, newest first. The release on GitHub
 (`marshal-v<version>`) shows the section for its version.
 
+## 0.7.18
+
+- A question's Autopilot status is now the continuation of its title, in a lighter text, instead
+  of a second line that looked like another title: "shipper asks · left to you: backups would
+  keep the credential key unencrypted".
+- The reason names what holds the question back. Before, it could be the first thing Autopilot
+  read ("I read the issue and the brief"). A rule that matches words names only the words that
+  are in the question.
+- Autopilot sees what you already answered the same run, so it does not send a decision back to
+  you that you already took.
+- When a run asks you to press merge for a pull request you already approved, Autopilot (in
+  Cruise, with the merge bar on) tells the run to merge it itself, once the required checks pass.
+  Only your own answer to that pull request's merge question counts, read from Marshal, also when
+  the run parked for it and went on as a new run. An approval with a condition ("approve, but
+  not before Monday") stays with you.
+
 ## 0.7.17
 
 - Each question in the fleet pane, and the one above the prompt, now says where Autopilot is

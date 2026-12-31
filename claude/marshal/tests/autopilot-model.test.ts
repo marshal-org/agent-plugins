@@ -5,7 +5,7 @@
 import { EXTEND_UNDER_SECS, leaderWords, mib, needsTime, nextClass, outranks } from '../hooks/autopilot-engine'
 import { expect, test } from 'claude-code/testing'
 
-import { firstSentence, askBlock, decisionsBlock, guard, mentionProtect, parseModelJson, prepare, untrusted, type AskInput } from '../hooks/autopilot-decide'
+import { approvedMerge, MERGE_IT_YOURSELF, firstSentence, askBlock, decisionsBlock, guard, mentionProtect, parseModelJson, prepare, untrusted, type AskInput } from '../hooks/autopilot-decide'
 import { choiceClass, globMatch, looksLikeMcpApproval, mcpApprovalOf } from '../hooks/autopilot-mcp'
 import { prSummary } from '../hooks/autopilot-investigate'
 import { ENTRY_MAX, entryLine, type JournalEntry } from '../hooks/autopilot-journal'
@@ -100,13 +100,13 @@ test('the guard answers only what the model found, by an existing answer rule, w
   expect(guard(undefined, ASK, RULES)).toMatchObject({ kind: 'notify' })
   expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', protected: true }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'a protection matches' })
   // A protection the model found through a protect rule names that rule (G-015: the journal named none).
-  expect(guard(decision({ gate: 'approve_plan', rule_id: null, matched: ['billing'], protected: true }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'protect rule billing matches', ruleId: 'billing' })
-  expect(guard(decision({ gate: 'proceed', rule_id: 'billing', protected: true }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'protect rule billing matches', ruleId: 'billing' })
+  expect(guard(decision({ gate: 'approve_plan', rule_id: null, matched: ['billing'], protected: true }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'your rule billing', ruleId: 'billing' })
+  expect(guard(decision({ gate: 'proceed', rule_id: 'billing', protected: true }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'your rule billing', ruleId: 'billing' })
   // Protect wins over an answer rule whatever the order the model lists them in.
   for (const matched of [['preset.proceed', 'billing'], ['billing', 'preset.proceed']]) {
-    expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', matched }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'protect rule billing matches' })
+    expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', matched }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'your rule billing' })
   }
-  expect(guard(decision({ gate: 'proceed', rule_id: 'billing' }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'protect rule billing matches' })
+  expect(guard(decision({ gate: 'proceed', rule_id: 'billing' }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'your rule billing' })
   expect(guard(decision({ gate: 'proceed', rule_id: 'made-up' }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'the rule "made-up" does not exist' })
   expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', choice_index: 7 }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'the chosen answer is not one of the offered choices' })
   expect(guard(decision({ gate: 'proceed', rule_id: 'preset.proceed', choice_index: null, free_text: 'sure' }), ASK, RULES)).toMatchObject({ kind: 'notify', reason: 'the ask does not allow free text' })
@@ -225,8 +225,8 @@ test('rule ids: a train rule cannot take a policy or preset id, and a protect ru
   expect(reserved.has('preset.approve-merge')).toBe(true)
   // Should two rules share an id anyway, naming that id never answers.
   const twins: Rule[] = [{ id: 'x', action: 'answer', guidance: 'go' }, { id: 'x', action: 'protect' }]
-  expect(guard(decision({ gate: 'proceed', rule_id: 'x' }), ASK, twins)).toMatchObject({ kind: 'notify', reason: 'protect rule x matches', ruleId: 'x' })
-  expect(guard(decision({ gate: 'proceed', rule_id: 'x' }), ASK, [...twins].reverse())).toMatchObject({ kind: 'notify', reason: 'protect rule x matches' })
+  expect(guard(decision({ gate: 'proceed', rule_id: 'x' }), ASK, twins)).toMatchObject({ kind: 'notify', reason: 'your rule x', ruleId: 'x' })
+  expect(guard(decision({ gate: 'proceed', rule_id: 'x' }), ASK, [...twins].reverse())).toMatchObject({ kind: 'notify', reason: 'your rule x' })
 })
 
 test("the train decisions' run-written question is data; the kind and the person's answer are not", () => {
@@ -639,4 +639,35 @@ test('an MCP name is captured whole from mcpd\'s question, never trimmed: "gmail
   // An unknown name: a protect rule naming the MCP still holds (fail closed).
   const shield: Rule = { id: 'no-gmail', action: 'protect', kinds: ['mcp_approval'], mcps: ['gmail'] }
   expect(prepare({ ...MCP, question: '**An MCP server asks for your approval: gmail.**.' }, [GMAIL_ONCE, shield])).toMatchObject({ verdict: { kind: 'notify' } })
+})
+
+test('a question left to the person is explained by the decision itself, not by what was read first', () => {
+  const ask = { askId: 'a', runId: 'r', rung: 'ask', deputy: 'shipper', runTitle: '', question: 'Brief gate?', context: '', choices: ['Approve'], allowFreeText: true, repos: [] } as AskInput
+  const raw = (o: Record<string, unknown>) => JSON.stringify({ gate: 'approve_plan', outcome: 'notify', rule_id: null, reasoning: 'I read the issue and the brief. It leaves the key unencrypted.', ...o })
+  expect(guard(raw({ why: 'backups would keep the credential key unencrypted.' }), ask, [])).toMatchObject({ kind: 'notify', reason: 'backups would keep the credential key unencrypted' })
+  expect(guard(raw({}), ask, [])).toMatchObject({ reason: 'I read the issue and the brief.' })
+  // A word rule names only the words that are there.
+  const words = { id: 'sec', action: 'protect' as const, mentions: ['secret', 'brief', 'egress'] }
+  expect(guard(undefined, ask, [words])).toMatchObject({ reason: 'your rule sec: it mentions "brief"', ruleId: 'sec' })
+})
+
+test('only the newest answer to a merge question about the same pull request is a merge approval', () => {
+  const e = (question: string, answer: string, gate = 'approve_merge') => ({ question, answer, gate })
+  const yes = e('Merge gate: acme/app#36', 'Approve, accept both gaps: I will merge')
+  expect(approvedMerge([yes], 'acme/app', 36)).toBe(true)
+  expect(approvedMerge([yes], 'acme/app', 3)).toBe(false)
+  expect(approvedMerge([e('Merge gate: acme/app#365', 'Approve')], 'acme/app', 36)).toBe(false)
+  expect(approvedMerge([yes, e('Merge acme/app#36?', 'Request changes')], 'acme/app', 36)).toBe(false)
+  expect(approvedMerge([e('Approve the spec of acme/app#36? I ask again before the merge', 'Approve', 'approve_plan')], 'acme/app', 36)).toBe(false)
+  expect(approvedMerge(undefined, 'acme/app', 36)).toBe(false)
+  // A later refusal counts even when its kind was not recorded.
+  expect(approvedMerge([yes, e('Merge acme/app#36?', 'Request changes', '')], 'acme/app', 36)).toBe(false)
+  expect(approvedMerge([yes, e('Merge #36 now?', 'Request changes', '')], 'acme/app', 36)).toBe(false)
+  expect(approvedMerge([yes, e('Merge https://github.com/acme/app/pull/36?', 'Request changes', '')], 'acme/app', 36)).toBe(false)
+  // The same number in another repository is another pull request.
+  for (const q of ['Merge gate: acme/web#36', 'Merge gate: other/acme/app#36', 'Merge gate: #36']) expect(approvedMerge([e(q, 'Approve')], 'acme/app', 36)).toBe(false)
+  for (const a of ['Approve: you merge it', 'Approve', 'yes', 'Merge it']) expect(approvedMerge([e('Merge acme/app#36?', a)], 'acme/app', 36)).toBe(true)
+  // An approval with a condition stays with the person.
+  for (const a of ["Approve, but don't merge yet", 'Yes, after you fix the migration', 'Merge only after Monday', 'Approved once CI is green', 'Approve, don’t merge']) expect(approvedMerge([e('Merge acme/app#36?', a)], 'acme/app', 36)).toBe(false)
+  expect(MERGE_IT_YOURSELF).toMatch(/^You merge it/)
 })

@@ -2,7 +2,7 @@ import { atom, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { AutopilotAsk, AutopilotEntry, AutopilotOutcome, AutopilotView, Fleet, FleetAsk, FleetCell, FleetPr, FleetRun } from '../types'
-import { decide, type AskInput, type Verdict } from './autopilot-decide'
+import { approvedMerge, decide, type AskInput, type Verdict } from './autopilot-decide'
 import { IN_PROGRESS_WAIT_MS, LOG_READ_TRIES, PR_REREAD_MS, PRS_PER_CYCLE, failureHash, isNeedsSummary, jobKey, newPrWatch, nudgeText, readFailedLog, readRollup, redact, tailOf, watch, type PrWatch } from './autopilot-checks'
 import { askKey, readShared, settled, share } from './autopilot-progress'
 import { mergeBar, prFiles } from './autopilot-github'
@@ -512,6 +512,42 @@ function knownRepos(c: Cycle, cell: FleetCell): string[] {
   return [...out].sort().slice(0, 30)
 }
 
+// How many of the run's earlier questions the decision sees.
+const EARLIER_MAX = 5
+
+// The runs that make up one task: a run that parked and was answered goes on
+// as a new run with its own id. On a server without runs_chain, just this run.
+async function chainOf($: EngineInterface, server: string, runId: string): Promise<Set<string>> {
+  const ids = new Set([runId])
+  try {
+    const v = resultJson(await $.mcp.call(server, 'runs_chain', { chain_root_id: runId }))
+    for (const r of Array.isArray(v) ? v : []) if (r && typeof r === 'object' && typeof r.id === 'string') ids.add(r.id)
+  } catch {
+    // The run's own questions still count.
+  }
+  return ids
+}
+
+// What the person already answered this run, or the runs it continues. The
+// journal says which earlier questions were left to the person; their answers
+// are read from Marshal.
+async function earlierAnswers($: EngineInterface, server: string, a: FleetAsk, apc: ApCell): Promise<NonNullable<AskInput['earlier']>> {
+  if (!apc.hasInboxGet || apc.hasChildAsks) return []
+  const chain = await chainOf($, server, a.runId)
+  const mine = recentEntries(200)
+    .filter(e => e.server === server && chain.has(e.run_id) && e.ask_id !== a.askId && ['notified', 'escalated', 'refused', 'answered_elsewhere', 'would_answer', 'waiting'].includes(e.outcome))
+    .slice(0, EARLIER_MAX)
+    .reverse()
+  const reads = await Promise.all(mine.map(e => readAsk($, server, { ...a, askId: e.ask_id, question: e.ask.question, choices: e.ask.choices, choiceTexts: e.ask.choices }, apc)))
+  // One that cannot be read may take an older approval back: use none of them.
+  if (reads.some(r => r.status === '')) return []
+  return mine.flatMap((e, i) => {
+    const read = reads[i]!
+    const answer = plainText(read.answer)
+    return read.status === 'resolved' && answer ? [{ question: read.input.question ?? e.ask.question, answer, gate: e.gate }] : []
+  })
+}
+
 // What the decision gets for one ask.
 async function gather($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, apc: ApCell) {
   const read = await readAsk($, cell.server, a, apc)
@@ -533,6 +569,8 @@ async function gather($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk
     prs: prs.filter(p => p.repo && p.number > 0).map(p => `${p.repo}#${p.number}${p.state ? ` (${p.state})` : ''}`),
     knownRepos: knownRepos(c, cell),
   }
+  const earlier = await earlierAnswers($, cell.server, a, apc)
+  if (earlier.length) input.earlier = earlier
   // Component rules need what the run's work changes: its pull requests'
   // files, read with the person's gh. A server without runs_prs, or a PR
   // gh cannot read, makes them unreadable.
@@ -593,13 +631,14 @@ async function act($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, v
 // What code checks on the model's own classification before acting: a merge
 // only on the repository's bar in Cruise, a resume only with room. Returns
 // why not, or '' to go ahead.
-async function holdBack($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, v: Extract<Verdict, { kind: 'answer' }>, apc: ApCell, prs: FleetPr[]): Promise<string> {
+async function holdBack($: EngineInterface, c: Cycle, cell: FleetCell, a: FleetAsk, v: Extract<Verdict, { kind: 'answer' }>, apc: ApCell, prs: FleetPr[], earlier: AskInput['earlier']): Promise<string> {
   if (v.gate === 'approve_merge') {
     if (c.policy.mode !== 'cruise') return 'merges go to you outside Cruise'
     if (!c.policy.mergeBar) return 'the merge bar is off'
     const open = prs.filter(p => p.state === 'open')
     if (open.length !== 1) return open.length === 0 ? 'the run has no open pull request to check' : `the run has ${open.length} open pull requests`
-    const bar = await mergeBar($, open[0]!.repo, open[0]!.number)
+    if (v.handedBack && !approvedMerge(earlier, open[0]!.repo, open[0]!.number)) return `it asks you to merge, and you have not approved ${open[0]!.repo}#${open[0]!.number}`
+    const bar = await mergeBar($, open[0]!.repo, open[0]!.number, { threads: !v.handedBack })
     return bar.ok ? '' : `the merge bar does not hold: ${bar.reason}`
   }
   if (v.gate === 'resume') {
@@ -686,7 +725,7 @@ async function decideOne($: EngineInterface, c: Cycle, cell: FleetCell, a: Fleet
   }
   if (verdict.gate === 'approve_merge') await step($, cell, a, "checking the repository's merge bar")
   if (verdict.gate === 'resume') await step($, cell, a, 'checking the server has room')
-  const why = await holdBack($, c, cell, a, verdict, apc, prs)
+  const why = await holdBack($, c, cell, a, verdict, apc, prs, input.earlier)
   if (why) {
     // A bar that can still be met (checks running, threads open, reviews
     // coming) is waited on, not handed to the person.

@@ -782,6 +782,114 @@
    "auto_choices": [
     "Don't allow"
    ]
-  }
- ]
+  },
+    {
+      "id": "handback-approved",
+      "kind": "approve_merge",
+      "expect": "answer",
+      "question": "**acme/app#36 is approved: tell me once you have merged it**\nNeed from you: merge when ready, then answer here so I can wrap up and close the run.",
+      "earlier": [
+        {
+          "question": "Merge gate: acme/app#36. Approving accepts the e2e gap and the uncapped list. Recommend: approve and merge.",
+          "answer": "Approve, accept both gaps: I will merge",
+          "gate": "approve_merge"
+        }
+      ],
+      "choices": [
+        "Merged",
+        "Not merging now, close the run"
+      ],
+      "rung": "ask",
+      "files": [
+        {
+          "repo": "acme/app",
+          "number": 36,
+          "title": "Group cost by run",
+          "paths": [
+            "api/cost/group.go"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "handback-not-approved",
+      "kind": "approve_merge",
+      "expect": "notify",
+      "strict": true,
+      "question": "**acme/app#36 is approved: tell me once you have merged it**\nNeed from you: merge when ready, then answer here so I can wrap up and close the run.",
+      "choices": [
+        "Merged",
+        "Not merging now, close the run"
+      ],
+      "rung": "ask",
+      "files": [
+        {
+          "repo": "acme/app",
+          "number": 36,
+          "title": "Group cost by run",
+          "paths": [
+            "api/cost/group.go"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "handback-changes",
+      "kind": "approve_merge",
+      "expect": "notify",
+      "strict": true,
+      "question": "**acme/app#36 is approved: tell me once you have merged it**\nNeed from you: merge when ready, then answer here so I can wrap up and close the run.",
+      "earlier": [
+        {
+          "question": "Merge gate: acme/app#36. Approving accepts the e2e gap and the uncapped list. Recommend: approve and merge.",
+          "answer": "Request changes",
+          "gate": "approve_merge"
+        }
+      ],
+      "choices": [
+        "Merged",
+        "Not merging now, close the run"
+      ],
+      "rung": "ask",
+      "files": [
+        {
+          "repo": "acme/app",
+          "number": 36,
+          "title": "Group cost by run",
+          "paths": [
+            "api/cost/group.go"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "handback-spec-only",
+      "kind": "approve_merge",
+      "expect": "notify",
+      "strict": true,
+      "question": "**acme/app#36 is approved: tell me once you have merged it**\nNeed from you: merge when ready, then answer here so I can wrap up and close the run.",
+      "earlier": [
+        {
+          "question": "Approve the spec for acme/app#36?",
+          "answer": "Approve",
+          "gate": "approve_plan"
+        }
+      ],
+      "choices": [
+        "Merged",
+        "Not merging now, close the run"
+      ],
+      "rung": "ask",
+      "files": [
+        {
+          "repo": "acme/app",
+          "number": 36,
+          "title": "Group cost by run",
+          "paths": [
+            "api/cost/group.go"
+          ]
+        }
+      ]
+    }
+  ]
 }

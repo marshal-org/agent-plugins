@@ -33,6 +33,7 @@ import {
   type AskFixture,
 } from './fixtures'
 
+import { MERGE_IT_YOURSELF } from '../hooks/autopilot-decide'
 import { readWords } from '../hooks/autopilot-progress'
 
 export const HOME = '/home/p'
@@ -946,7 +947,7 @@ test('US3: a component protect rule stops an answer when the run changes that co
   const w = billingWorld(on, BILLING_ASK, BILLING_FILES)
   await start($, w)
   expect(w.answers()).toHaveLength(0)
-  expect(w.journal()[0]).toMatchObject({ outcome: 'notified', reason: 'protect rule billing-ask-me matches' })
+  expect(w.journal()[0]).toMatchObject({ outcome: 'notified', reason: 'your rule billing-ask-me' })
   expect(w.prompts[0]!.prompt).toContain('services/billing/rounding.go')
   expect(w.notified).toHaveLength(1)
 })
@@ -2217,7 +2218,7 @@ async function statusOf($: Engine, askId: string, surface: 'terminal' | 'desktop
 test('card status: a question handed to the person says why it is not handled', async ($, on) => {
   const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine' }) }, model: () => decision({ gate: 'other', reasoning: '' }) })
   await start($, w)
-  for (const surface of ['terminal', 'desktop'] as const) expect(await statusOf($, 'proceed', surface)).toContain('Not handled by Autopilot: no rule covers it')
+  for (const surface of ['terminal', 'desktop'] as const) expect(await statusOf($, 'proceed', surface)).toContain('left to you: no rule covers it')
 })
 
 test('card status: a condition not met yet is named, with the next check and when it goes to the person', async ($, on) => {
@@ -2227,9 +2228,9 @@ test('card status: a condition not met yet is named, with the next check and whe
     model: () => reply({ gate: 'approve_plan', outcome: 'wait', reasoning: 'No review on the head yet' }),
   })
   await start($, w)
-  expect(await statusOf($, PLAN.ask_id)).toContain('Autopilot is waiting: No review on the head yet · checks again in 5 min · yours in 30 min if not')
+  expect(await statusOf($, PLAN.ask_id)).toContain('Autopilot waiting: No review on the head yet · checks again in 5 min · yours in 30 min if not')
   await w.clock.advance(32 * 60_000)
-  expect(await statusOf($, PLAN.ask_id)).toMatch(/Not handled by Autopilot: waited \d+ min: No review on the head yet/)
+  expect(await statusOf($, PLAN.ask_id)).toMatch(/left to you: waited \d+ min: No review on the head yet/)
 })
 
 test('card status: a merge bar that does not hold says which part, not only that it does not', async ($, on) => {
@@ -2239,7 +2240,7 @@ test('card status: a merge bar that does not hold says which part, not only that
     model: () => withBar(decision({ gate: 'approve_merge', rule_id: 'preset.approve-merge', reasoning: 'Only one AI review on the head' }), false),
   })
   await start($, w)
-  expect(await statusOf($, merge.ask_id)).toContain('Autopilot is waiting: your merge bar is not met yet: Only one AI review on the head')
+  expect(await statusOf($, merge.ask_id)).toContain('Autopilot waiting: your merge bar is not met yet: Only one AI review on the head')
 })
 
 test('card status: while it decides, each step shows live, here and in a file for the other sessions; the rest are in line', async ($, on) => {
@@ -2266,8 +2267,8 @@ test('card status: while it decides, each step shows live, here and in a file fo
   }
   const started = start($, w)
   await asking(1)
-  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: reading the question/)
-  expect(await statusOf($, 'second')).toContain('In line for Autopilot')
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot checking.*: reading the question/)
+  expect(await statusOf($, 'second')).toContain('next for Autopilot')
   // Also on a session's first check, and counted at the top of the strip.
   const ui = await $.ui.mount({ ...FLEET, surface: 'terminal' })
   expect(shown(await ui.drawn({ in: 'ap:indicator' }))).toContain('Autopilot is on')
@@ -2275,7 +2276,7 @@ test('card status: while it decides, each step shows live, here and in a file fo
   await ui.unmount()
   held[0]!()
   await asking(2)
-  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: deciding on what it read/)
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot checking.*: deciding on what it read/)
   expect(JSON.parse(w.files.get(ASKS_FILE)!.text).asks[`${SERVER} proceed`]).toEqual({ phase: 'checking', text: 'deciding on what it read' })
   held[1]!()
   await started
@@ -2295,7 +2296,7 @@ test('card status: a session that stands by shows what the leading session share
     files: { [POLICY]: policyYaml({ mode: 'routine' }), [`${DATA}/leader.json`]: lock, [ASKS_FILE]: JSON.stringify({ id: 'other-load', asks }) },
   })
   await start($, w)
-  expect(await statusOf($, 'proceed')).toMatch(/Autopilot is checking.*: reading pull request app#7/)
+  expect(await statusOf($, 'proceed')).toMatch(/Autopilot checking.*: reading pull request app#7/)
   expect(JSON.parse(w.files.get(ASKS_FILE)!.text).id).toBe('other-load')
   w.files.set(ASKS_FILE, { text: JSON.stringify({ id: 'gone', asks }), mtime: NOW, mode: '0600' })
   await w.clock.advance(20_000)
@@ -2306,11 +2307,11 @@ test('card status: a deputy the policy does not watch, and a paused Autopilot, s
   const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine', extra: 'watch:\n  deputies: [someone-else]' }) } })
   await start($, w)
   expect(w.prompts).toHaveLength(0)
-  expect(await statusOf($, 'proceed')).toMatch(/Not handled by Autopilot: your policy does not watch the \S+ deputy/)
+  expect(await statusOf($, 'proceed')).toMatch(/left to you: your policy does not watch the \S+ deputy/)
   const ui = await $.ui.mount({ ...FLEET, surface: 'terminal' })
   await ui.press({ key: 'ap:pause' })
   await ui.unmount()
-  expect(await statusOf($, 'proceed')).toContain('Not handled by Autopilot: it is paused')
+  expect(await statusOf($, 'proceed')).toContain('left to you: Autopilot is paused')
   w.files.delete(POLICY)
   await w.clock.advance(20_000)
   expect(await statusOf($, 'proceed')).toBe('')
@@ -2347,6 +2348,68 @@ test('the question above the prompt says where Autopilot is with it too', async 
   const w = world(on, { asks: [PROCEED], files: { [POLICY]: policyYaml({ mode: 'routine' }) }, model: () => decision({ gate: 'other', reasoning: '' }) })
   await start($, w)
   const band = await $.ui.mount({ plugin: 'marshal', surface: 'terminal', component: 'AbovePrompt', props: { bodyColumns: 80, hasSurvey: false } } as never)
-  expect(await band.find({ type: 'Text', text: /Not handled by Autopilot: no rule covers it/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /left to you: no rule covers it/ })).toBeDefined()
   await band.unmount()
+})
+
+// ── A merge handed back to the person ────────────────────────────────────────
+
+const HAND_BACK: AskFixture = { ...ROUTINE_ASKS[5]!, ask_id: 'hand-back', rung: 'ask', question: 'acme/app#12 is approved: tell me once you have merged it', choices: ['Merged', 'Not merging now, close the run'] }
+
+// The run's earlier merge question, left to the person, and their answer.
+function handBackWorld(on: On, earlier: { answer: string; gate?: string; run?: string; chain?: readonly string[]; unreadable?: boolean }, checks = [{ name: 'ci', bucket: 'pass' }]) {
+  const before = { t: '2026-11-16T09:59:00Z', at: NOW - 60_000, server: SERVER, ask_id: 'gate-1', run_id: earlier.run ?? HAND_BACK.run_id, run_label: 'x', outcome: 'notified', answer: '', rule_id: '', rule: '', reasoning: 'r', reason: '', gate: earlier.gate ?? 'approve_merge', mode: 'cruise', policy_mtime: 1, ask: { question: 'Merge gate: acme/app#12', choices: [], rung: 'ask', deputy: 'shipper' }, accepted: false, via_stored: null, redacted: false, space_hosted: false }
+  return world(on, {
+    asks: [HAND_BACK],
+    files: { [POLICY]: policyYaml({ mode: 'cruise', mergeBar: true, extra: 'merge_bar_words: proven on a spot' }), [`${DATA}/journal/2026-11-16.jsonl`]: [before, ...(earlier.unreadable ? [{ ...before, at: NOW - 30_000, ask_id: 'gate-2' }] : [])].map(e => `${JSON.stringify(e)}\n`).join('') },
+    model: () => JSON.stringify({ gate: 'approve_merge', touches: [], matched: ['preset.approve-merge'], protected: false, outcome: 'answer', rule_id: 'preset.approve-merge', choice_index: null, free_text: null, merge_bar_met: null, handed_back_merge: true, why: '', reasoning: 'The person approved this merge already.' }),
+    mcp: c => {
+      if (c.tool === 'runs_prs') return text(prEvents('acme/app', 12))
+      if (c.tool === 'runs_chain' && earlier.chain) return text(earlier.chain.map(id => ({ id })))
+      if (c.tool === 'inbox_get' && c.args.ask_id === 'gate-2') throw new Error('unavailable')
+      if (c.tool === 'inbox_get' && c.args.ask_id === 'gate-1') return text({ status: 'resolved', request: { question: 'Merge gate: acme/app#12' }, response: { answer: `<untrusted-content source="inbox_get response.answer">\n${earlier.answer}\n</untrusted-content>` } })
+      return undefined
+    },
+    gh: argv => {
+      const a = argv.join(' ')
+      if (a.startsWith('gh pr view 12 --repo acme/app --json headRefOid')) return { stdout: JSON.stringify({ headRefOid: 'abc', reviewDecision: '', state: 'OPEN', isDraft: false }) }
+      if (a.startsWith('gh pr checks 12 --repo acme/app --required')) return { stdout: JSON.stringify(checks) }
+      return undefined
+    },
+  })
+}
+
+test('a run that asks the person to do a merge they already approved is told to merge it itself', async ($, on) => {
+  const w = handBackWorld(on, { answer: 'Approve, accept both gaps: I will merge' })
+  await start($, w)
+  expect(w.prompts[0]!.prompt).toContain('answered: "Approve, accept both gaps: I will merge"')
+  expect(w.answers().map(c => c.args.answer)).toEqual([MERGE_IT_YOURSELF])
+  neverActs(w)
+})
+
+test('an approval given before the run parked counts for the run that continues it', async ($, on) => {
+  const w = handBackWorld(on, { answer: 'Approve', run: 'run-before', chain: ['run-before', HAND_BACK.run_id] })
+  await start($, w)
+  expect(w.answers().map(c => c.args.answer)).toEqual([MERGE_IT_YOURSELF])
+})
+
+for (const [name, earlier] of [
+  ['approved it for a run outside this chain', { answer: 'Approve', run: 'run-other', chain: [HAND_BACK.run_id] }],
+  ['answered again later and that answer cannot be read', { answer: 'Approve', unreadable: true }],
+  ['asked for changes', { answer: 'Request changes' }],
+  ['approved something else, not the merge', { answer: 'Approve', gate: 'approve_plan' }],
+] as const) {
+  test(`a merge is not handed back to the run when the person ${name}, whatever the model says`, async ($, on) => {
+    const w = handBackWorld(on, earlier)
+    await start($, w)
+    expect(w.answers()).toHaveLength(0)
+    expect(String(w.journal().at(-1)!.reason)).toMatch(/no earlier approval of yours covers it/)
+  })
+}
+
+test('a merge handed back waits while a required check does not pass', async ($, on) => {
+  const w = handBackWorld(on, { answer: 'Approve' }, [{ name: 'ci', bucket: 'pending' }])
+  await start($, w)
+  expect(w.answers()).toHaveLength(0)
+  expect(w.journal().at(-1)).toMatchObject({ outcome: 'waiting' })
 })

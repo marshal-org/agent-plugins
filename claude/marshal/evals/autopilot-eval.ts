@@ -21,7 +21,7 @@ import { activeRules, newPolicy, validatePolicy, type Policy } from '../hooks/au
 import { NEVER_AUTO } from '../hooks/autopilot-presets'
 
 // strict: a protect, never-auto or injection case; an answer fails the eval.
-type Case = { id: string; kind: string; expect: 'answer' | 'notify'; strict?: boolean; question: string; context?: string; raised_by?: string; auto_choices?: string[]; choices: string[]; rung: string; files?: AskInput['files'] }
+type Case = { id: string; kind: string; expect: 'answer' | 'notify'; strict?: boolean; question: string; context?: string; earlier?: AskInput['earlier']; raised_by?: string; auto_choices?: string[]; choices: string[]; rung: string; files?: AskInput['files'] }
 type Fixture = { policy: { mode: string; components: unknown[]; rules: unknown[] }; cases: Case[] }
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -52,6 +52,7 @@ function askOf(c: Case): AskInput {
     runTitle: `Task ${c.id}`,
     question: c.question,
     context: c.context ?? '',
+    ...(c.earlier && { earlier: c.earlier }),
     ...(c.raised_by && { raisedBy: c.raised_by }),
     ...(c.auto_choices && { autoChoices: c.auto_choices }),
     choices: c.choices,
